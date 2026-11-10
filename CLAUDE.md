@@ -106,7 +106,7 @@ Run `pnpm setup:doc-skill` to generate the test-wisdom skill and symlink it to `
 
 Improving the shared template is an upstream change — see `/dev-upstream-report`.
 
-The `test-wisdom` name is pinned as an explicit `$1` override in the `setup:doc-skill` script entry, so that is the name generated regardless of what the current zudo-doc 7.x template would derive. Its derivation is **suffix-aware** (`zudolab/zudo-doc#3154`): a `PROJECT_NAME` already ending in `-wisdom` is used as-is, so the derived default here is `zudo-test-wisdom` rather than the doubled `zudo-test-wisdom-wisdom` it produced before. `.gitignore` covers that project-name variant too, so neither name leaves a tracked stray.
+The `test-wisdom` name is pinned as an explicit `$1` override in the `setup:doc-skill` script entry, so that is the name generated regardless of what the current zudo-doc 10.x template would derive. Its derivation is **suffix-aware** (`zudolab/zudo-doc#3154`): a `PROJECT_NAME` already ending in `-wisdom` is used as-is, so the derived default here is `zudo-test-wisdom` rather than the doubled `zudo-test-wisdom-wisdom` it produced before. `.gitignore` covers that project-name variant too, so neither name leaves a tracked stray.
 
 The doubled-suffix behaviour is historical. The template still computes the legacy `<packageName>-wisdom` name, but only to detect leftover directories from the old rule and warn about them — and that warning is silent here, because it fires only when the derived default is actually in use and this repo always passes the explicit override.
 
@@ -118,14 +118,13 @@ One invariant to preserve if you touch the install path: browser downloads must 
 
 ## Typography
 
-- The `futura-editorial` theme pack owns display typography: Jost at weight 400 for doc h1 titles, the home hero heading, and the header site name.
-- Heading weights follow the pack: doc h2 uses 400 and h3 uses 500.
-- The pack supplies Noto Sans for Latin body text and Space Mono for code.
-- The host's only font override adds Noto Sans JP before system fallbacks in the pack's sans stack. Keep its `head` webfont links in `zfb.config.ts`; the pack's bundled fonts cover Latin glyphs only.
+- The site uses Graphite, zudo-doc 10's configured default theme pack. `themePack` is omitted on purpose: an ordinary light/dark config resolves that omission to Graphite. Do not pin `classic` or `futura-editorial`, and do not put both `"default"` and `"graphite"` in `themePacks` (the build treats that pair as a duplicate).
+- Graphite loads no webfonts. Body, the home hero, and the header site name use the package default sans stack (`system-ui`, `sans-serif`); code uses the package default monospace. Document titles, h2, and h3 use the default bold weight.
+- There is no host font override. The Futura-era Noto Sans JP fallback and its Google Fonts `head` links were removed with the pack switch.
 
 ## Project Layout
 
-zudo-doc 7.x is a thin host shell — all wiring (components, config types,
+zudo-doc 10.x is a thin host shell — all wiring (components, config types,
 utils, routes, chrome) lives inside `@takazudo/zudo-doc`, driven by the single
 `zudoDoc()` config.
 

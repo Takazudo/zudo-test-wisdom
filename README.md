@@ -118,11 +118,13 @@ Run `pnpm setup:doc-skill` to generate the test-wisdom skill, then symlink every
 
 ## Typography
 
-- The `futura-editorial` theme pack owns display typography: Jost at weight 400
-  for page h1 titles, the home hero heading, and the header site name.
-- The pack supplies Noto Sans for Latin body text and Space Mono for code.
-- The host adds Noto Sans JP to the pack's sans stack for Japanese glyphs.
-- Heading weights follow the pack: h2 uses 400 and h3 uses 500.
+- The site uses Graphite, zudo-doc 10's configured default theme pack.
+  `themePack` is omitted: an ordinary light/dark config resolves that omission
+  to Graphite.
+- Graphite loads no webfonts. Body, the home hero, and the header site name
+  use the package default sans stack (`system-ui`, `sans-serif`); code uses
+  the package default monospace. Document titles, h2, and h3 use the default
+  bold weight.
 
 ## Hosting & CI/CD
 

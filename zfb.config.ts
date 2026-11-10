@@ -1,13 +1,16 @@
 import { defineConfig } from "zfb/config";
 import { zudoDoc } from "@takazudo/zudo-doc/config";
 
-// zudo-doc v7 single-entry config. `zudoDoc()` shallow-merges these fields over
+// zudo-doc v10 single-entry config. `zudoDoc()` shallow-merges these fields over
 // the package defaults and returns a complete ZfbConfig (framework, zudo-wind,
 // collections, plugins, markdown, package-owned routes are all supplied
 // internally — the host sets only what differs from the defaults). Fields left
-// at their documented @default (colorScheme/colorMode, base "/", mermaid,
-// docsDir, defaultLocale "en", tocMin/MaxDepth, packageOwnedRoutes, port 4321,
-// directives/buildDocsSchema/translations/colorSchemes) are intentionally omitted.
+// at their documented @default (colorScheme/colorMode, themePack, base "/",
+// mermaid, docsDir, defaultLocale "en", tocMin/MaxDepth, packageOwnedRoutes,
+// port 4321, directives/buildDocsSchema/translations/colorSchemes) are
+// intentionally omitted. Omitting themePack on this light/dark site resolves
+// to Graphite, the configured default. Do not also list "default" and
+// "graphite" in themePacks — that pair is a duplicate and fails the build.
 export default defineConfig(
   zudoDoc({
     siteName: "zudo-test-wisdom",
@@ -45,8 +48,6 @@ Install the \`test-wisdom\` Claude Code skill from this repository with \`pnpm s
 - [Decision Guide](/docs/decision-guide/) — choose a testing level and decide where and when to run tests.
 - [Test Integrity](/docs/test-integrity/) — recognize misleading passes and keep tests trustworthy.`,
     },
-    // Pack-owned editorial typography, colors, and chrome.
-    themePack: "futura-editorial",
     locales: {
       ja: {
         label: "JA",
@@ -72,22 +73,6 @@ Claude Code用の\`test-wisdom\`スキルは、このリポジトリで\`pnpm se
       ogSiteName: true,
       twitterCard: "summary_large_image",
       twitterCreator: "@Takazudo",
-    },
-    // Noto Sans JP webfont for JA + Latin body text. Emitted as real <head>
-    // links (preconnect + async stylesheet); global.css points --font-sans at
-    // it. Never load the font via CSS @import — CSS bundling can push
-    // it past the first style rule and the browser silently drops it.
-    head: {
-      preconnect: [
-        { href: "https://fonts.googleapis.com" },
-        { href: "https://fonts.gstatic.com", crossorigin: "anonymous" },
-      ],
-      stylesheets: [
-        {
-          href: "https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700&display=swap",
-          async: true,
-        },
-      ],
     },
     llmsTxt: true,
     cjkFriendly: true,
