@@ -1,8 +1,10 @@
-# Intentional divergences from published create-zudo-doc@10.0.0.
-# Reconciled against the v10.0.0 scaffold. global.css matches that scaffold
-# again (the Futura Noto Sans JP override was removed with the Graphite switch).
-# All other base/i18n template files match the published scaffold byte-for-byte.
+# Intentional divergences from published create-zudo-doc@17.0.1.
+# Reconciled against the v17.0.1 scaffold. All other base/i18n template files
+# match the published scaffold byte-for-byte.
 
 # Doc-history feature patches: bind the server boundary, preserving host slots.
 pages/docs/[[...slug]].tsx
 pages/[locale]/docs/[[...slug]].tsx
+
+# Futura pack Noto Sans JP body fallback; font links remain in zfb.config.ts.
+src/styles/global.css

@@ -1,16 +1,17 @@
 import { defineConfig } from "zfb/config";
 import { zudoDoc } from "@takazudo/zudo-doc/config";
 
-// zudo-doc v10 single-entry config. `zudoDoc()` shallow-merges these fields over
+// zudo-doc v17 single-entry config. `zudoDoc()` shallow-merges these fields over
 // the package defaults and returns a complete ZfbConfig (framework, zudo-wind,
 // collections, plugins, markdown, package-owned routes are all supplied
 // internally — the host sets only what differs from the defaults). Fields left
-// at their documented @default (colorScheme/colorMode, themePack, base "/",
-// mermaid, docsDir, defaultLocale "en", tocMin/MaxDepth, packageOwnedRoutes,
-// port 4321, directives/buildDocsSchema/translations/colorSchemes) are
-// intentionally omitted. Omitting themePack on this light/dark site resolves
-// to Graphite, the configured default. Do not also list "default" and
-// "graphite" in themePacks — that pair is a duplicate and fails the build.
+// at their documented @default (colorScheme/colorMode, base "/", mermaid,
+// docsDir, defaultLocale "en", tocMin/MaxDepth, packageOwnedRoutes, port 4321,
+// directives/buildDocsSchema/translations/colorSchemes) are intentionally
+// omitted. themePack stays futura-editorial: this host chose that pack and
+// adds Noto Sans JP on top. Graphite is what an omitted themePack resolves to
+// on a light/dark site; do not also list "default" and "graphite" in
+// themePacks — that pair is a duplicate and fails the build.
 export default defineConfig(
   zudoDoc({
     siteName: "zudo-test-wisdom",
@@ -74,6 +75,26 @@ Claude Code用の\`test-wisdom\`スキルは、このリポジトリで\`pnpm se
       twitterCard: "summary_large_image",
       twitterCreator: "@Takazudo",
     },
+    // Pack-owned editorial typography, colors, and chrome. Kept on purpose:
+    // Graphite is the package default, and this site's Futura choice plus the
+    // Noto Sans JP fallback below are the host customization.
+    themePack: "futura-editorial",
+    // Noto Sans JP webfont for JA + Latin body text. Emitted as real <head>
+    // links (preconnect + async stylesheet); global.css points --font-sans at
+    // it. Never load the font via CSS @import — CSS bundling can push
+    // it past the first style rule and the browser silently drops it.
+    head: {
+      preconnect: [
+        { href: "https://fonts.googleapis.com" },
+        { href: "https://fonts.gstatic.com", crossorigin: "anonymous" },
+      ],
+      stylesheets: [
+        {
+          href: "https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700&display=swap",
+          async: true,
+        },
+      ],
+    },
     llmsTxt: true,
     cjkFriendly: true,
     sidebarResizer: true,
@@ -84,17 +105,15 @@ Claude Code用の\`test-wisdom\`スキルは、このリポジトリで\`pnpm se
       docHistory: true,
       viewSourceLink: false,
     },
-    claudeResources: {
-      claudeDir: ".claude",
-    },
+    // zudo-doc 14 replaced claudeResources with docSources. The claude-code
+    // preset publishes .claude/ and CLAUDE.md under /docs/claude/{instructions,
+    // commands,skills,agents}/. Old /docs/claude-md|skills|agents|commands/
+    // routes are not redirected.
+    docSources: [{ id: "claude", preset: "claude-code", root: ".claude" }],
     defaultLocaleOnlyPrefixes: [
-      "/docs/claude-md/",
-      "/docs/claude-skills/",
-      "/docs/claude-agents/",
-      "/docs/claude-commands/",
       // Keeps the hand-maintained JA stub (src/content/docs-ja/claude/index.mdx)
-      // authoritative for /ja/docs/claude/ -- without this, zudo-doc's claude-resources
-      // generator (5.14.0+) tries to overwrite it and throws since it lacks `generated: true`.
+      // authoritative for /ja/docs/claude/. The preset would otherwise write a
+      // locale index there, and that file is not marked generated: true.
       "/docs/claude/",
     ],
     footer: {
@@ -110,7 +129,7 @@ Claude Code用の\`test-wisdom\`スキルは、このリポジトリで\`pnpm se
       { label: "CI Operations", path: "/docs/ci-operations", categoryMatch: "ci-operations" },
       { label: "Test Integrity", path: "/docs/test-integrity", categoryMatch: "test-integrity" },
       { label: "Tools", path: "/docs/tools-reference", categoryMatch: "tools-reference" },
-      { label: "Claude", path: "/docs/claude", categoryMatch: "claude" },
+      { label: "Claude", path: "/docs/claude", categoryMatch: "claude", versioned: false },
     ],
     headerRightItems: [
       { type: "component", component: "github-link" },

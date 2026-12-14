@@ -126,15 +126,16 @@ done < <(find "$BASE_DIR" -type f -print0 | sort -z)
 echo "Checking feature template files..."
 
 # Only check features that were scaffolded for this site (see
-# setup-preset.json `features`). create-zudo-doc 10.x ships template-file
-# feature dirs for: i18n, claudeSkills, claudeSkillsWriting, tauri, tauriDev — everything else
-# (search, sidebarResizer, docHistory, llmsTxt, claudeResources,
+# setup-preset.json `features`). create-zudo-doc 17.x ships template-file
+# feature dirs for: i18n, claudeSkills, claudeSkillsWriting — everything else
+# (search, sidebarResizer, docHistory, llmsTxt, docSources,
 # skillSymlinker, ...) is package-internal and toggled via the `zudoDoc()`
 # config, with no host files to track here. This site enables i18n
-# (bilingual EN+JA docs) and none of claudeSkills / tauri / tauriDev — the
-# skills under .claude/skills/ here are this repo's own hand-written ones, not
-# the scaffolded .claude/skills/zudo-doc-* set. Adding an unscaffolded feature
-# would produce spurious [MISSING IN PROD] errors.
+# (bilingual EN+JA docs) and not claudeSkills — the skills under
+# .claude/skills/ here are this repo's own hand-written ones, not the
+# scaffolded .claude/skills/zudo-doc-* set. Tauri feature templates were
+# retired. Adding an unscaffolded feature would produce spurious
+# [MISSING IN PROD] errors.
 for feature in i18n; do
   feature_dir="$FEATURES_DIR/$feature"
   files_dir="$feature_dir/files"

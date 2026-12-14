@@ -13,3 +13,13 @@
 :root {
   /* e.g. --color-accent: oklch(0.6 0.2 250); */
 }
+
+/* The pack's Noto Sans is Latin-only; keep the head-loaded Noto Sans JP
+   before system fallbacks for Japanese body text. :root adds specificity
+   because the pack stylesheet can load after this file. */
+html:root[data-theme-pack="futura-editorial"] {
+  --font-sans:
+    'Noto Sans', 'Noto Sans JP', ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic Pro',
+    'Yu Gothic UI', 'Yu Gothic', Meiryo, sans-serif;
+}
