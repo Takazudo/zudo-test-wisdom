@@ -118,16 +118,25 @@ function main() {
   const { binPath, skip } = resolveZfbBinary();
   if (skip) return warnSkip(skip);
 
-  const expected = extractExpectedWrangler(binPath);
-  if (!expected) {
-    return warnSkip("zfb's wrangler-gate error-string layout changed (extraction miss)");
-  }
-
-  // The gate compares the INSTALLED wrangler (`pnpm exec wrangler --version`),
-  // so that is the authoritative thing to verify.
+  // The old gate compared the INSTALLED wrangler (`pnpm exec wrangler --version`).
   const installedWrangler = readJson(
     resolve(ROOT_DIR, "node_modules/wrangler/package.json"),
   )?.version;
+
+  const expected = extractExpectedWrangler(binPath);
+  if (!expected) {
+    // zfb 9 removed the preview gate (and ZFB_SKIP_WRANGLER_VERSION_CHECK).
+    // The binary no longer places a wrangler version next to the old error
+    // string. Local `zfb preview` reads cloudflare.config.ts. Production
+    // uploads still use the wrangler pin in package.json; this check only
+    // compares versions when the binary still embeds the old gate.
+    console.log(
+      `OK — zfb ${zfbVersion ?? "(unknown)"} does not embed a wrangler preview-gate pin. ` +
+        `Installed wrangler is \`${installedWrangler ?? "(not installed)"}\` ` +
+        `(package.json: \`${declaredPin ?? "(none)"}\`).`,
+    );
+    return 0;
+  }
 
   if (!installedWrangler) {
     return fail([

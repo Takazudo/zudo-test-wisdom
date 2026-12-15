@@ -13,8 +13,8 @@ Level 5 covers UI/CSS verification through two distinct techniques, used togethe
 
 The two tools:
 
-- **[`/verify-ui`](../claude-skills/verify-ui/index.mdx)** -- dumps computed styles as JSON via `verify-styles.mjs`
-- **[`/headless-browser`](../claude-skills/headless-browser/index.mdx)** -- captures screenshots via `headless-check.js`
+- **[`/verify-ui`](../claude/skills/verify-ui/index.mdx)** -- dumps computed styles as JSON via `verify-styles.mjs`
+- **[`/headless-browser`](../claude/skills/headless-browser/index.mdx)** -- captures screenshots via `headless-check.js`
 
 ## Why Both Are Needed
 
@@ -123,7 +123,7 @@ The screenshot from `headless-check.js` gives the same conclusion visually -- th
 
 ## Capture Visual Intent Before You Pick a Metric
 
-Part 1's assertions are only as trustworthy as the values you chose to measure. There is a failure mode that survives every deterministic check: you assert a metric that is _convenient_ to extract instead of the one that encodes the actual visual requirement, it comes back green, and verify-ui reports PASS on a layout that is still wrong. The JSON is exact; it just answers the wrong question. This is confirmation bias in deterministic clothing -- and it is exactly what [`/verify-ui`](../claude-skills/verify-ui/index.mdx) exists to prevent, so getting the _choice of signal_ right is the whole game.
+Part 1's assertions are only as trustworthy as the values you chose to measure. There is a failure mode that survives every deterministic check: you assert a metric that is _convenient_ to extract instead of the one that encodes the actual visual requirement, it comes back green, and verify-ui reports PASS on a layout that is still wrong. The JSON is exact; it just answers the wrong question. This is confirmation bias in deterministic clothing -- and it is exactly what [`/verify-ui`](../claude/skills/verify-ui/index.mdx) exists to prevent, so getting the _choice of signal_ right is the whole game.
 
 Capture the visual intent **before** writing a single assertion.
 

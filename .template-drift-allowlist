@@ -1,6 +1,6 @@
-# Intentional divergences from published create-zudo-doc@7.0.0.
-# Three-way reconciliation against 5.28.1 and 7.0.0 preserves host additions.
-# All other base/i18n template files match the published scaffold byte-for-byte.
+# Intentional divergences from published create-zudo-doc@17.0.1.
+# Reconciled against the v17.0.1 scaffold. All other base/i18n template files
+# match the published scaffold byte-for-byte.
 
 # Doc-history feature patches: bind the server boundary, preserving host slots.
 pages/docs/[[...slug]].tsx
