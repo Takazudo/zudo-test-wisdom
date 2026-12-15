@@ -28,9 +28,9 @@ export default defineConfig(
     // deterministic SVG seeded by `siteName` and silently displaces the host's
     // own asset (zudo-doc 4.4.0+). Omitting this does not fail the build.
     logo: "/img/logo.svg",
-    // Deploy target: Cloudflare Workers static assets (wrangler.toml `main`
-    // points at dist/_worker.js). REQUIRED — the default is a pure static build
-    // that emits no _worker.js, which would break `wrangler deploy`.
+    // Deploy target: Cloudflare Workers static assets. Bindings and domains
+    // live in cloudflare.config.ts. REQUIRED — the default is a pure static
+    // build that emits no _worker.js, which would break `cf deploy`.
     adapter: "@takazudo/zfb-adapter-cloudflare",
     // Wide home grid on `/` and every locale home. Replaces the former
     // host-reconstructed pages/index.tsx + pages/[locale]/index.tsx, which

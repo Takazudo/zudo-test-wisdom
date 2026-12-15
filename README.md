@@ -129,5 +129,5 @@ Run `pnpm setup:doc-skill` to generate the test-wisdom skill, then symlink every
 
 - **Hosting**: Cloudflare Workers static assets (not Pages)
 - **PR checks**: typecheck + build + Workers preview (`*.workers.dev` URL posted as PR comment)
-- **Main deploy**: build → `wrangler deploy` → Workers production + IFTTT notification
+- **Main deploy**: build -> package Cloudflare Build Output -> `cf deploy --prebuilt` -> Workers production + IFTTT notification
 - **Secrets**: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `IFTTT_PROD_NOTIFY`

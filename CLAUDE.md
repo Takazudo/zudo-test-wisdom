@@ -149,6 +149,6 @@ zfb.config.ts                # The single config file — zudoDoc({ ... })
 ## CI/CD
 
 - PR checks: typecheck + build + Cloudflare Workers static assets preview
-- Main deploy: build → `wrangler deploy` → Cloudflare Workers + IFTTT notification
+- Main deploy: build -> `zfb-adapter-cloudflare package` -> `cf deploy --prebuilt` -> Cloudflare Workers + IFTTT notification
 - Hosting: **Cloudflare Workers static assets** (not Pages)
 - Secrets: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `IFTTT_PROD_NOTIFY`
