@@ -23,6 +23,135 @@ sidebar_position: 12
 | ソース不変でlive serviceが変化 | 宣言した頻度・境界でlive確認を行う | ソースだけのcacheでは現在のserviceを証明できない |
 | 依存・入力モデルが不明 | 対象を広げるか再実行する | 影響が見つからないことを影響なしとしない |
 
+## パッケージ間の依存とファイルの読み手を分ける
+
+ワークスペースのグラフが答えるのは「このパッケージに依存しているパッケージはどれか」です。公開されたコードにとっては正しい問いですが、テストファイルにとっては誤った問いです。グラフに従うと、parserのテストを1行直しただけで、parserをimportするすべてのアプリケーションが選ばれます。逆に `.test.ts` という名前のものすべてについてグラフを無視すると、そのファイルを実際に読んでいる利用側を見落とします。
+
+2つの関係を別々に追跡する必要があります。
+
+- **パッケージ間の依存。** `apps/editor` と `apps/server` は `packages/parser` に依存します。parserの公開コードの変更はそれらに届きます。
+- **ファイルの読み手。** 特定の確認が特定のファイルを消費します。importする、ディレクトリを走査する、実行時に読む、内容を検査する、といった形です。そのファイルがどのパッケージに属していても、届くのはその確認だけです。
+
+### 例のワークスペース
+
+説明用のエディタのワークスペースです。`packages/parser` を `apps/editor` と `apps/server` がimportします。ビルドは依存順に走るため、エディタとサーバーのスイートには先に `parser#build` が必要です。ここで重要なファイルの読み手は次のとおりです。
+
+| ファイル | 読み手 | 読み方 | importの走査で見つかるか |
+| --- | --- | --- | --- |
+| `packages/parser/test/cases.ts` | `apps/editor/test/preview.test.ts` | テスト用フィクスチャの直接 `import` | はい |
+| `packages/parser/test/helpers/make-doc.ts` | `packages/parser/test/support.ts` 経由の `apps/server/test/render.test.ts` | ヘルパーを介した間接import | はい（推移的に） |
+| `packages/parser/src/theme/*.css` | `css-tokens` チェック | globによるディレクトリ走査 | **いいえ** |
+| `packages/parser/test/fixtures/*.md` | `apps/server/test/render.test.ts` | 実行時の `fs.readFile` | **いいえ** |
+| `e2e/smoke/*.spec.ts` | `scripts/check-smoke-contract.mjs` | specの内容を読み、必須タグを確認する | **いいえ** |
+
+importの走査で見つかるのは最初の2つです。残りの3つは走査からは見えないため、セレクタが読む場所で宣言しなければなりません。セレクタの隣の読み手マップ、確認の設定の `readers` フィールド、タスクランナーの明示的な入力リストなどです。宣言は確認を追加する作業の一部であって、後回しにするものではありません。
+
+### 選択の手順
+
+```text
+plan(changes, request):
+  if request.full:                      return FULL("full run requested")
+  if changes is unknown or scan failed: return FULL("diff or scan unavailable")
+  obligations = {}
+  for path in changes.paths:            # both sides of moves, deletions, uncommitted work
+    owner = nearestPackage(path)
+    if owner is none:                   obligations += FULL(path, "no owning package"); continue
+    if path is manifest, lockfile, shared config, shared setup or generated input:
+                                        obligations += FULL(path, "shared input"); continue
+    readers = importersOf(path) + declaredReaders(path)    # union of both relationships
+    if readers could not be determined: obligations += FULL(path, "readers unknown"); continue
+    obligations += ownerChecks(owner)   # full suite, lint, typecheck, and its build dependencies
+    if isTest(path) and readers are all inside owner's own tests:
+      reason = "standalone test: owner only"
+    else if isTest(path):
+      obligations += checksOf(readers)  # each reader's suite, plus that suite's build dependencies
+      reason = "test file read elsewhere"
+    else:
+      obligations += checksOf(dependentsOf(owner)) + checksOf(readers)
+      reason = "source: owner and dependents"
+    record(path, reason)
+  return union(obligations)             # order-independent; nothing ever subtracts
+```
+
+範囲を絞っても安全であるために、3つの性質が効いています。
+
+- **和集合のみ。** 各パスは義務を追加するだけで、取り除くことはありません。同じdiffの中で別のパスが必要とした作業を、テストファイルを見たことが取り消すことは、パスがどの順に来ても決してありません。
+- **所有パッケージの確認は常に走る。** 絞り込みで省くのは下流のパッケージであり、所有パッケージ自身のスイート、lint、型チェック、それらに必要なビルドは決して省きません。
+- **不明ならフル。** 走査の失敗、読めないファイル、所有パッケージのないパスはすべてを選び、理由を示します。
+
+### 結果の計画
+
+| 変更パス | 選択されるもの | 理由 |
+| --- | --- | --- |
+| `packages/parser/test/heading.test.ts` | `parser#build`、`parser:test`、`parser:lint`、`parser:typecheck` | 単独のテスト：所有パッケージのみ |
+| `packages/parser/test/cases.ts` | 所有パッケージの確認 + `editor:test`（`parser#build` 付き） | エディタがフィクスチャとしてimportするテストファイル |
+| `packages/parser/test/fixtures/table.md` | 所有パッケージの確認 + `server:test` | 実行時に読まれる。宣言済みの読み手 |
+| `packages/parser/src/theme/base.css` | 所有パッケージの確認 + エディタとサーバーのスイート + `css-tokens` | ソースの編集とディレクトリ走査の読み手 |
+| `packages/parser/src/inline.ts` | 所有パッケージの確認 + `editor:test` + `server:test` | ソース：所有パッケージと依存側 |
+| `packages/parser/test/list.test.ts` + `packages/parser/src/inline.ts` | ソースの編集と同じ | 混在したdiff：和集合、順序に依存しない |
+| `packages/parser/src/inline.ts` + `packages/parser/test/list.test.ts` | ソースの編集と同じ | テストのパスはソースのパスを狭めない |
+| `e2e/smoke/editor.spec.ts` | `smoke:core` + `smoke-contract` | specが変わり、その内容をスクリプトが確認している |
+| `packages/parser/test/cases.ts` → `packages/parser/test/doc-cases.ts` のリネーム | 所有パッケージの確認 + `editor:test` | 古いパスにはまだ読み手がいる。エディタのimportを直さなければスイートが失敗する |
+| `packages/parser/test/old.test.ts` の削除 | 所有パッケージの確認 | 単独のテストが消えた。所有パッケージの収集を再実行する |
+| `pnpm-lock.yaml` または `vitest.workspace.ts` | フル | 共有入力 |
+| `tools/codegen/schema.json`（所有パッケージも宣言済みの読み手もない） | フル | 不明な入力 |
+| `full-verification` ラベルまたは `workflow_dispatch` 入力付きの任意のdiff | フル | 要求された |
+
+計画と一緒に、省いたものとその理由を報告します。たとえば `skipped editor:test, server:test: parser test-only change, no readers outside parser` です。レビュアーはセレクタを開かずに、何が走らなかったのかを見られるべきです。
+
+### 絞り込みが有効な条件と、セレクタのテスト方法
+
+この絞り込みが成り立つのは、次の前提が成り立つ間だけです。
+
+- runnerがパッケージごとに宣言されたglobでテストを収集するため、テストファイルはimportされない限り他のパッケージのスイートで走らない。
+- import以外の読み手はすべて宣言されている。
+- 所有パッケージ自身のスイート、ビルド、静的チェックは常に走る。
+- diffは最後に検証済みのbaselineからのもので、ローカル実行ではコミットしていない作業も含む。
+
+これを「下流の選択では `*.test.ts` を無視する」といった普遍的なファイル名の除外に置き換えてはいけません。上の表のフィクスチャのimportと実行時の読み込みの行は、どちらも下流のスイートが実際に読むテスト周辺のファイルです。
+
+セレクタ自体は、上の表をケースとしてテストします。性質のチェックも加えます。`A + B` の計画は `A` と `B` の計画を含む。計画はパスの順序に依存しない。不明なパスはすべてを選ぶ。新しい利用側が現れたとき（新しい実行時の読み込み、新しい走査、新しいスクリプト）は、同じ変更の中でその読み手の宣言と表のケースを追加します。セレクタやゲートの編集は、ゲートを定義するファイルについて[ルール8](../decision-guide/required-behavior.mdx#4つの実行ルール-ルール8-—-ゲートを不正操作しない)が求める独立したレビューを受けます。採用する前に絞り込みがどれだけの頻度で適用されるかを見積もるには、[過去の変更による選択ルールの再生](./historical-selection-replay.mdx)で履歴に対して再生します。
+
+## smokeのカバレッジをリスクで選ぶ
+
+smokeスイートはマトリクスに育ちがちです。復元された設定、分割レイアウト、代替のレンダラー、モバイルでの起動。任意のダイアログに閉じた変更のためにマトリクス全体を走らせると、フィードバックが遅れます。フォルダ名だけで絞ると、ダイアログが閉じている間も起動時に動くコードを見落とすことがあります。
+
+### 2つのレーン
+
+- **コアのジャーニー（`smoke:core`）。** アプリを起動し、起動時のコンソールエラーで失敗させ、移動し、編集し、保存し、保存結果を確認します。すべてのプロダクト変更で走り、本物のブラウザが必要な確認を維持します。
+- **広いマトリクス（`smoke:matrix`）。** 復元された設定、分割レイアウト、代替のレンダラープロバイダ、モバイルでの起動。フル検証（`main` へのpushごとと夜間）では常に走り、変更が起動や共有状態に影響し得るときはマージ前にも走ります。
+
+### 真理値表
+
+説明用のエディタでは、エクスポートダイアログの内側のコントロールは `apps/editor/src/dialogs/export/body/` にあります。そのラッパーである `ExportDialogHost.tsx` は常にマウントされており、ダイアログが閉じている間にも、起動時にキーボードショートカットを登録し、保存済みのエクスポート設定を読みます。
+
+| 変更の範囲 | `smoke:core` | マージ前の `smoke:matrix` | 変更された・要求されたspec |
+| --- | --- | --- | --- |
+| ダイアログの内側のコントロールのみ（`dialogs/export/body/**`） | はい | いいえ：次のフル実行に延期 | はい（それぞれのレーンで） |
+| 常にマウントされるラッパー（`ExportDialogHost.tsx`）。ダイアログが閉じていても | はい | はい | はい |
+| 起動コンテキスト、プロバイダのレジストリ、レンダラーの設定 | はい | はい | はい |
+| 共有のe2eフィクスチャ（`e2e/fixtures/**`） | はい | はい | はい |
+| 内側のコントロール + その範囲外の任意のパス（混在） | はい | はい | はい |
+| 空のdiff、不明なパス、走査の失敗 | はい | はい | はい |
+| ドキュメントのみ | いいえ | いいえ | — |
+| 明示的なフル実行（`full-verification` ラベル、または `workflow_dispatch` 入力 `full: true`） | はい | はい | はい |
+| それ以外はダイアログのみの範囲で、マトリクスのspec（`e2e/matrix/restore-split.spec.ts`）が変わった | はい | そのspecのみ | はい |
+
+各行はセレクタのテストにできるほど具体的です。それぞれが入力パスの集合と期待されるレーンの集合だからです。フォルダベースの絞り込みが誤るのはラッパーの行です。そのファイルはダイアログのフォルダにありながら、毎回の起動で動きます。
+
+### 受け入れるリスクを明記する
+
+内側のコントロールの変更でマトリクスを延期することは、名前の付いた1つのリスクを受け入れることです。**保存された状態** があるときにだけ現れる欠陥、たとえば復元処理が読めない形で書き込まれる新しいエクスポートオプションです。`smoke:core` は空のストレージから始まるので、それを見ません。
+
+- **最大の検知遅延：** 次のフル実行まで。マージ後の `main` へのpushか夜間実行の早い方で、最大24時間。
+- **次の確認の責任者：** マージした作者が `main` の実行を見守ります。マトリクスが赤くなったら[ルール7](../decision-guide/required-behavior.mdx#4つの実行ルール-ルール7-—-赤いチェックは作者をブロックする)に従って扱います。
+- **手動のオーバーライド：** `full-verification` ラベルか `full: true` のdispatch入力で、マージ前にマトリクスを走らせます。
+- **広い選択に戻す条件：** `main` でのマトリクスの失敗が内側のコントロールの変更に起因すると分かったら、原因がレビューされるまでその範囲の延期を外します。
+
+結果が読まれる場所で省略を報告します：`smoke: core passed; matrix deferred (dialog inner controls only)`。部分的な成功をフルの成功として報告することはなく、取り消された・延期されたマトリクスをグリーンと数えることもありません。
+
+[AIによるテストスイートの精査の実例](./ai-suite-audit.mdx#ひとつの遅いワークフローを通した実例)では、この方針と上のパッケージのルールを履歴に対して再生し、どちらを採用するかを決めます。
+
 ## 証拠を辿れるようにする
 
 既存ツールの情報から入力・条件のfingerprint、元run、コマンド、環境、検証revisionを識別します。**新規成功／同等性を確認した成功結果の再利用／未実行／失効・不明** を区別します。[verification map](../test-integrity/verification-map.mdx)で受容リスクをProvenとしません。

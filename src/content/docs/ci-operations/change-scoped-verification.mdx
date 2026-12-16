@@ -23,7 +23,134 @@ Pin or isolate external dependencies where appropriate. A live API, registry, un
 | Live service changes, source unchanged | Run the live-boundary checks at the declared cadence/boundary | A source-only cache cannot prove the current service |
 | Unknown dependency/input model | Broaden scope or rerun | Absence of a discovered impact is not proof of no impact |
 
-## Make evidence traceable
+## Separate package edges from file readers
+
+A workspace graph answers "which packages depend on this package?" That is the right question for exported code and the wrong one for a test file. Following the graph, a one-line edit to a parser test selects every application that imports the parser. Ignoring the graph for anything named `.test.ts` makes the opposite mistake and misses the consumers that do read the file.
+
+Two relationships have to be tracked separately:
+
+- **Package edges.** `apps/editor` and `apps/server` depend on `packages/parser`. A change to the parser's exported code reaches them.
+- **File readers.** A specific check consumes a specific file: by importing it, by scanning a directory, by reading it at runtime, or by inspecting its contents. That reaches only that check, whatever package the file belongs to.
+
+### The example workspace
+
+An illustrative editor workspace: `packages/parser` is imported by `apps/editor` and `apps/server`. Builds run in dependency order, so the editor's and server's suites need `parser#build` first. The file readers that matter here:
+
+| File | Reader | How it reads | Found by an import scan? |
+| --- | --- | --- | --- |
+| `packages/parser/test/cases.ts` | `apps/editor/test/preview.test.ts` | direct `import` of a test fixture | yes |
+| `packages/parser/test/helpers/make-doc.ts` | `apps/server/test/render.test.ts` via `packages/parser/test/support.ts` | indirect import through a helper | yes, transitively |
+| `packages/parser/src/theme/*.css` | `css-tokens` check | directory scan by glob | **no** |
+| `packages/parser/test/fixtures/*.md` | `apps/server/test/render.test.ts` | `fs.readFile` at runtime | **no** |
+| `e2e/smoke/*.spec.ts` | `scripts/check-smoke-contract.mjs` | reads spec contents and checks required tags | **no** |
+
+An import scan finds the first two. The last three are invisible to it and have to be declared where the selector reads them — a reader map next to the selector, a `readers` field in the check's config, or an explicit input list in the task runner. Declaring them is part of adding the check, not an afterthought.
+
+### Selection procedure
+
+```text
+plan(changes, request):
+  if request.full:                      return FULL("full run requested")
+  if changes is unknown or scan failed: return FULL("diff or scan unavailable")
+  obligations = {}
+  for path in changes.paths:            # both sides of moves, deletions, uncommitted work
+    owner = nearestPackage(path)
+    if owner is none:                   obligations += FULL(path, "no owning package"); continue
+    if path is manifest, lockfile, shared config, shared setup or generated input:
+                                        obligations += FULL(path, "shared input"); continue
+    readers = importersOf(path) + declaredReaders(path)    # union of both relationships
+    if readers could not be determined: obligations += FULL(path, "readers unknown"); continue
+    obligations += ownerChecks(owner)   # full suite, lint, typecheck, and its build dependencies
+    if isTest(path) and readers are all inside owner's own tests:
+      reason = "standalone test: owner only"
+    else if isTest(path):
+      obligations += checksOf(readers)  # each reader's suite, plus that suite's build dependencies
+      reason = "test file read elsewhere"
+    else:
+      obligations += checksOf(dependentsOf(owner)) + checksOf(readers)
+      reason = "source: owner and dependents"
+    record(path, reason)
+  return union(obligations)             # order-independent; nothing ever subtracts
+```
+
+Three properties make the procedure safe to narrow:
+
+- **Union only.** Each path adds obligations; no path removes one. Seeing a test file can never cancel work that another path in the same diff required, whichever order the paths arrive in.
+- **Owner checks always run.** Narrowing skips downstream packages, never the owner's own suite, lint, typecheck, or the builds those need.
+- **Unknown means full.** A failed scan, an unreadable file, or a path with no owner selects everything and says why.
+
+### Resulting plans
+
+| Changed paths | Selected | Reason |
+| --- | --- | --- |
+| `packages/parser/test/heading.test.ts` | `parser#build`, `parser:test`, `parser:lint`, `parser:typecheck` | standalone test: owner only |
+| `packages/parser/test/cases.ts` | owner checks + `editor:test` (with `parser#build`) | test file imported as a fixture by the editor |
+| `packages/parser/test/fixtures/table.md` | owner checks + `server:test` | read at runtime; declared reader |
+| `packages/parser/src/theme/base.css` | owner checks + editor and server suites + `css-tokens` | source edit plus directory-scan reader |
+| `packages/parser/src/inline.ts` | owner checks + `editor:test` + `server:test` | source: owner and dependents |
+| `packages/parser/test/list.test.ts` + `packages/parser/src/inline.ts` | same as the source edit | mixed diff: union, either order |
+| `packages/parser/src/inline.ts` + `packages/parser/test/list.test.ts` | same as the source edit | the test path does not narrow the source path |
+| `e2e/smoke/editor.spec.ts` | `smoke:core` + `smoke-contract` | spec changed, and its contents are checked by a script |
+| rename `packages/parser/test/cases.ts` → `packages/parser/test/doc-cases.ts` | owner checks + `editor:test` | the old path still has a reader; the editor's import must be updated or the suite fails |
+| deleted `packages/parser/test/old.test.ts` | owner checks | standalone test removed; the owner's collection is rerun |
+| `pnpm-lock.yaml` or `vitest.workspace.ts` | full | shared input |
+| `tools/codegen/schema.json` (no owner, no declared reader) | full | unknown input |
+| any diff with the `full-verification` label or `workflow_dispatch` input | full | requested |
+
+Report omissions with their reasons alongside the plan, for example `skipped editor:test, server:test: parser test-only change, no readers outside parser`. A reviewer should see what did not run without opening the selector.
+
+### When narrowing is valid, and how to test the selector
+
+The narrowing holds only while these assumptions hold:
+
+- the runner collects tests by declared globs per package, so a test file does not run in another package's suite without being imported;
+- every non-import reader is declared;
+- the owner's own suite, builds and static checks always run;
+- the diff is relative to the last verified baseline, including uncommitted work for a local run.
+
+Do not replace this with a universal filename exclusion such as "ignore `*.test.ts` for downstream selection." The fixture-import and runtime-read rows above are both test-adjacent files that downstream suites do read.
+
+Test the selector itself with the table above as cases. Add property checks: the plan for `A + B` contains the plans for `A` and `B`; the plan does not depend on path order; an unknown path selects everything. When a new consumer appears — a new runtime read, a new scan, a new script — add its reader declaration and a case to the table in the same change. Selector and gate edits get the independent review that [Rule 8](../decision-guide/required-behavior.mdx#the-four-execution-rules-rule-8-—-never-game-the-gate) requires for gate-defining files. To estimate how often narrowing would apply before adopting it, replay it against history with [Historical Selection Replay](./historical-selection-replay.mdx).
+
+## Choose smoke coverage by risk
+
+A smoke suite tends to grow into a matrix: restored settings, split layouts, alternate renderers, mobile startup. Running the whole matrix for a change confined to an optional dialog delays feedback. Narrowing it by folder name alone can miss code that runs at startup even while the dialog is closed.
+
+### Two lanes
+
+- **Core journey (`smoke:core`).** Start the app, fail on startup console errors, navigate, edit, save, and verify the saved result. It runs for every product change and keeps the checks that need a real browser.
+- **Broad matrix (`smoke:matrix`).** Restored settings, split layouts, alternate renderer providers, mobile startup. It always runs in full verification — on every push to `main` and nightly — and runs before merge when the change can affect startup or shared state.
+
+### Truth table
+
+In the illustrative editor, the export dialog's inner controls live in `apps/editor/src/dialogs/export/body/`. Its wrapper, `ExportDialogHost.tsx`, is always mounted: it registers the keyboard shortcut and reads saved export settings during startup, while the dialog is closed.
+
+| Changed scope | `smoke:core` | `smoke:matrix` before merge | Changed or requested specs |
+| --- | --- | --- | --- |
+| Only dialog inner controls (`dialogs/export/body/**`) | yes | no — deferred to the next full run | yes, in their own lane |
+| Always-mounted wrapper (`ExportDialogHost.tsx`), even with the dialog closed | yes | yes | yes |
+| Startup context, provider registry, renderer settings | yes | yes | yes |
+| Shared e2e fixture (`e2e/fixtures/**`) | yes | yes | yes |
+| Inner controls + any path outside that set (mixed) | yes | yes | yes |
+| Empty diff, unknown path, failed scan | yes | yes | yes |
+| Documentation only | no | no | — |
+| Explicit full run (label `full-verification` or `workflow_dispatch` input `full: true`) | yes | yes | yes |
+| A matrix spec changes (`e2e/matrix/restore-split.spec.ts`) while scope is otherwise dialog-only | yes | that spec only | yes |
+
+The rows are specific enough to be selector tests: each is an input path set and an expected lane set. The wrapper row is the one folder-based narrowing gets wrong — the file lives in the dialog's folder and runs on every startup.
+
+### The accepted risk, stated
+
+Deferring the matrix for inner-control changes accepts one named risk: a defect that appears only with **saved state**, for example a new export option written in a shape the restore path cannot read. `smoke:core` starts from empty storage and will not see it.
+
+- **Maximum detection delay:** until the next full run — the push to `main` after merge, or the nightly run, whichever comes first; at most 24 hours.
+- **Owner of the next check:** the merging author watches the `main` run; a red matrix is handled under [Rule 7](../decision-guide/required-behavior.mdx#the-four-execution-rules-rule-7-—-red-checks-block-the-author).
+- **Manual override:** the `full-verification` label or the `full: true` dispatch input runs the matrix before merge.
+- **Return to broad selection:** any matrix failure on `main` traced to an inner-control change removes the deferral for that scope until the cause is reviewed.
+
+Report the omission where the result is read: `smoke: core passed; matrix deferred (dialog inner controls only)`. A partial pass is never reported as a full pass, and a cancelled or deferred matrix is never counted as green.
+
+The [worked example in AI-Assisted Suite Audit](./ai-suite-audit.mdx#worked-example-one-slow-workflow-end-to-end) replays this policy and the package rule above against history and decides which to adopt.
 
 Use existing tool metadata to identify input/condition fingerprints, source run, command, environment, and tested revision. Distinguish **fresh pass**, **reused success with validated equivalence**, **not run**, and **invalidated/unknown**. Do not mark accepted risk as Proven in the [verification map](../test-integrity/verification-map.mdx).
 
