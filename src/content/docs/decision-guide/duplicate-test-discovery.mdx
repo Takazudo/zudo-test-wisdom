@@ -1,0 +1,273 @@
+---
+title: Duplicate Test Discovery
+description: Find duplicate-test candidates at scale without executing tests, then prove each candidate against hooks, inputs and assertions before anything is retired or combined.
+sidebar_position: 12
+---
+
+## Two Ways an Audit Gets Duplicates Wrong
+
+A duplicate audit fails in two opposite directions. It **misses** identical tests because they have different titles, different formatting, or a comment in one of them. It **invents** duplicates when two tests look alike but protect different behavior: a different literal, a different hook, a different environment.
+
+This page covers the step before the decision: finding candidates and checking them. Whether a test should be retained, consolidated or retired is decided under [Test Lifecycle](./test-lifecycle.mdx); consolidation itself follows the assertion matrix in [Aggregate Suite Budget](./aggregate-suite-budget.mdx#the-assertion-matrix-gate-matrix-first-deletion-second); weakening or removing an assertion stays under [Rule 8](./required-behavior.mdx#the-four-execution-rules-rule-8-—-never-game-the-gate).
+
+## Step 1: Parse Test Source, Do Not Run It
+
+Read test files as syntax trees. A parser can tell code from comments and layout without executing anything, so the scan is safe on any branch and fast on a large suite.
+
+The script below recognizes a bounded set of direct declarations: `describe`, `test`, `it` and the four lifecycle hooks, called by their bare names. For each test it records the source location, the enclosing suite titles, the hooks declared in enclosing `describe` blocks, the string literals in the body, and a canonical form of the callback body. It needs the TypeScript 5.x compiler API (`npm i -D typescript@5`).
+
+```js
+// find-duplicate-tests.mjs -- report duplicate-test CANDIDATES; never edits a file.
+// Usage: node find-duplicate-tests.mjs <test files...>   (needs typescript 5.x)
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const TEST_CALLS = new Set(["test", "it"]);
+const SUITE_CALLS = new Set(["describe"]);
+const HOOK_CALLS = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
+
+const calleeName = (call) => (ts.isIdentifier(call.expression) ? call.expression.text : null);
+const titleOf = (call) => {
+  const arg = call.arguments[0];
+  return arg && ts.isStringLiteralLike(arg) ? arg.text : null;
+};
+
+const tests = [];
+for (const file of process.argv.slice(2)) {
+  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  // Serialize the syntax tree: comments, layout and trailing commas are trivia and vanish,
+  // while literal text ("-   item", regexes, template chunks) is kept exactly as written.
+  const print = (node) => {
+    const kids = [];
+    ts.forEachChild(node, (c) => {
+      kids.push(print(c));
+    });
+    let leaf = "";
+    if (ts.isLiteralKind(node.kind) || ts.isIdentifier(node)) leaf = node.getText(source);
+    if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) leaf = ts.tokenToString(node.operator);
+    return `${ts.SyntaxKind[node.kind]}${leaf && ` ${leaf}`}(${kids.join(",")})`;
+  };
+  const visit = (node, suites, hooks) => {
+    if (ts.isCallExpression(node)) {
+      const name = calleeName(node);
+      const callback = node.arguments[1];
+      const isFn = callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback));
+      if (name && SUITE_CALLS.has(name) && isFn) {
+        const own = callback.body.statements
+          .filter((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression))
+          .filter((s) => HOOK_CALLS.has(calleeName(s.expression)))
+          .map((s) => print(s));
+        ts.forEachChild(callback.body, (c) => visit(c, [...suites, titleOf(node)], [...hooks, ...own]));
+        return;
+      }
+      if (name && TEST_CALLS.has(name) && isFn) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+        const literals = new Set();
+        const collect = (n) => {
+          if (ts.isStringLiteralLike(n)) literals.add(n.text);
+          ts.forEachChild(n, collect);
+        };
+        collect(callback.body);
+        tests.push({
+          where: `${file}:${line + 1}`,
+          name: [...suites, titleOf(node)].join(" > "),
+          body: print(callback.body),
+          context: hooks.join("\n"),
+          literals,
+        });
+        return;
+      }
+    }
+    ts.forEachChild(node, (c) => visit(c, suites, hooks));
+  };
+  visit(source, [], []);
+}
+
+const byBody = Map.groupBy(tests, (t) => t.body);
+const exact = new Set();
+for (const group of byBody.values()) {
+  if (group.length < 2) continue;
+  const sameContext = new Set(group.map((t) => t.context)).size === 1;
+  console.log(sameContext ? "EXACT (same body, same hooks)" : "SAME BODY, DIFFERENT HOOKS -- keep pending review");
+  for (const t of group) console.log(`  ${t.where}  ${t.name}`);
+  if (sameContext) group.forEach((t) => exact.add(t));
+}
+for (const small of tests) {
+  for (const big of tests) {
+    if (small === big || exact.has(small) || exact.has(big) || small.literals.size >= big.literals.size) continue;
+    if ([...small.literals].every((l) => big.literals.has(l))) {
+      console.log("OVERLAP (inputs and expected values contained) -- prove by assertion mapping");
+      console.log(`  ${small.where}  ${small.name}\n  ${big.where}  ${big.name}`);
+    }
+  }
+}
+console.log(`${tests.length} tests scanned; candidates only, no file changed`);
+```
+
+What it deliberately ignores: aliases (`const t = test`), member calls such as `test.each`, `test.only` or `describe.skip`, parameterized rows, tests generated in loops, and tests defined inside helper functions. Those are reported as nothing at all, so "no candidate" means "no candidate among the declarations it recognizes," not "no duplicate."
+
+## Step 2: Ignore Formatting Only Where the Parser Says It Is Formatting
+
+The tempting shortcut is to normalize raw source text: collapse every run of whitespace to one space and compare. That corrupts exactly the tests a parser suite depends on, because whitespace inside a string, template or regular expression is **data**:
+
+```ts
+test("one space after the marker", () => {
+  expect(parse("- item\n").items[0].text).toBe("item");
+});
+
+test("three spaces after the marker", () => {
+  expect(parse("-   item\n").items[0].text).toBe("item");
+});
+```
+
+Collapsing whitespace turns both bodies into `=> { expect(parse("- item\n").items[0].text).toBe("item"); });` and reports a duplicate. They are not: the second test proves the parser tolerates extra spaces after the marker, which is a separate rule in most list grammars. The same failure hits indentation fixtures, Markdown tables and snapshot strings.
+
+The script avoids it by serializing the syntax tree. Layout, comments and trailing commas are trivia the parser discards; literals are leaf nodes whose source text is kept byte for byte.
+
+## Step 3: Check the Context Around an Identical Body
+
+An identical callback is not an identical test. Before treating two bodies as one, inspect what surrounds them:
+
+- **Enclosing hooks.** `beforeEach` in one `describe` may set options, seed data or mock a clock that the other never sees.
+- **Imported helpers.** The same helper name can be imported from different modules in different files.
+- **Parameter values.** A body that reads a loop variable or a `test.each` row is only as identical as the rows.
+- **Execution environment.** Runner project, browser, `environment: "jsdom"` versus `"node"`, or a separate config can run the same file under different conditions.
+- **Title-dependent behavior.** Snapshot keys, `-t` filters, tag conventions such as `@flaky`, and reporters key on the title. Renaming or merging changes what those select.
+
+If a binding cannot be resolved — an identifier whose definition the scan did not follow — keep the test pending review. An unresolved reference is a reason to retain, not to merge.
+
+## Step 4: Separate the Kinds of Candidate
+
+| Kind | What it means | Proof needed before acting |
+| --- | --- | --- |
+| Exact duplicate | Same canonical body, same hooks, same environment | Confirm imports and title-dependent behavior; then retire one |
+| Subsumed assertions | A broader test checks every property of a smaller one under the same preconditions | Map each assertion of the smaller test to a retained assertion |
+| Repeated setup | Different assertions, shared arrangement | Not a duplicate; a candidate for a shared fixture, not for deletion |
+| Unique case | Different input, hook or environment | Keep separate |
+
+For a subset, two traps remain after the mapping looks complete:
+
+- **Early failure.** If the broader test fails on its first assertion, it stops before reaching the ones that replaced the smaller test. That is still a red test, but it hides which property broke. Where the properties are independent, `expect.soft` keeps them all reported.
+- **Conditional return.** A broader test with `if (!fixture) return;` or a skip branch can pass without executing the mapped assertions. Check that every mapped assertion runs unconditionally under the same preconditions.
+
+## The Worked Example
+
+A tiny parser suite, `test/parser.test.ts`, with four candidate pairs:
+
+```ts
+import { beforeEach, describe, expect, test } from "vitest";
+import { parse, setOptions } from "../src/parse";
+import { headingDoc } from "./fixtures";
+
+describe("headings", () => {
+  test("collects headings in order", () => {
+    const doc = parse(headingDoc);
+    expect(doc.headings.map((h) => h.title)).toEqual(["Intro", "Setup", "Usage", "FAQ"]);
+  });
+
+  test("keeps the outline sequence", () => {
+    // regression: #212 reordered siblings
+    const doc = parse(headingDoc);
+    expect(doc.headings.map((h) => h.title)).toEqual([
+      "Intro",
+      "Setup",
+      "Usage",
+      "FAQ",
+    ]);
+  });
+});
+
+describe("markers", () => {
+  test("bare marker becomes an empty item", () => {
+    const bare = parse("-\n");
+    expect(bare.items).toHaveLength(1);
+    expect(bare.items[0].text).toBe("");
+  });
+
+  test("marker with and without text", () => {
+    const withText = parse("- a\n");
+    const bare = parse("-\n");
+    expect(withText.items[0].text).toBe("a");
+    expect(bare.items).toHaveLength(1);
+    expect(bare.items[0].text).toBe("");
+  });
+});
+
+describe("list markers", () => {
+  test("one space after the marker", () => {
+    expect(parse("- item\n").items[0].text).toBe("item");
+  });
+
+  test("three spaces after the marker", () => {
+    expect(parse("-   item\n").items[0].text).toBe("item");
+  });
+});
+
+describe("tab width 2", () => {
+  beforeEach(() => setOptions({ tabWidth: 2 }));
+  test("tab after marker", () => {
+    expect(parse("-\titem\n").items[0].text).toBe("item");
+  });
+});
+
+describe("tab width 8", () => {
+  beforeEach(() => setOptions({ tabWidth: 8 }));
+  test("tab after marker", () => {
+    expect(parse("-\titem\n").items[0].text).toBe("item");
+  });
+});
+```
+
+Running `node find-duplicate-tests.mjs test/parser.test.ts` prints:
+
+```text
+EXACT (same body, same hooks)
+  test/parser.test.ts:6  headings > collects headings in order
+  test/parser.test.ts:11  headings > keeps the outline sequence
+SAME BODY, DIFFERENT HOOKS -- keep pending review
+  test/parser.test.ts:51  tab width 2 > tab after marker
+  test/parser.test.ts:58  tab width 8 > tab after marker
+OVERLAP (inputs and expected values contained) -- prove by assertion mapping
+  test/parser.test.ts:24  markers > bare marker becomes an empty item
+  test/parser.test.ts:30  markers > marker with and without text
+8 tests scanned; candidates only, no file changed
+```
+
+The two list-marker tests do not appear: their literals differ, and the whitespace control survives. The heading pair is found despite different titles, a comment and different line breaks.
+
+**Known limitation:** hooks declared at the top level of a file, and setup files configured in the runner (`setupFiles`, `globalSetup`), are not recorded. Two identical tests in **different files** can therefore be reported as `EXACT` while running under different setup. Check cross-file groups by hand.
+
+### Record each decision
+
+| Old name | Input | Expected outcome | Retained location | Decision | Lost signal |
+| --- | --- | --- | --- | --- | --- |
+| headings > keeps the outline sequence | `headingDoc` | titles `Intro, Setup, Usage, FAQ` in order | headings > collects headings in order (`parser.test.ts:6`) | Retire; move "regression: #212 sibling order" into the retained test's comment | None |
+| markers > bare marker becomes an empty item | `"-\n"` | 1 item, text `""` | markers > marker with and without text (`parser.test.ts:30`), assertions 2 and 3 | Retire after mapping both assertions | None, but a failure now reports under the broader title |
+| list markers > three spaces after the marker | `"-   item\n"` | text `item` | itself | Keep separate | — |
+| tab width 8 > tab after marker | `"-\titem\n"` with `tabWidth: 8` | text `item` | itself | Keep separate: proves the result does not depend on tab width | — |
+
+The retired heading test carried regression intent in its comment. A duplicate's title or comment is often the only record of why it was added; move that intent onto the survivor instead of deleting it with the copy.
+
+## Step 5: Prove the Retained Assertion Still Detects the Failure
+
+Run only the affected tests, then break the behavior on purpose and confirm the survivor fails.
+
+```bash
+# Focused rerun of the suites that lost or absorbed a test.
+npx vitest run test/parser.test.ts -t "headings|markers"
+```
+
+Then apply a deliberate wrong result in the code under test — for example, make the parser drop the last heading, or return `" "` instead of `""` for a bare marker — and rerun the same command. The retained `collects headings in order` and `marker with and without text` tests must fail. Revert the fault afterwards. If the survivor stays green under the fault, the mapping was wrong; restore the retired test.
+
+This is targeted fault injection, not a mutation-testing campaign. One deliberate fault per retired test is usually enough to show that the evidence moved rather than disappeared.
+
+## Maintenance Savings Are Not Runtime Savings
+
+Retiring two unit tests saves reading, updating and reviewing them. It rarely changes suite time measurably: a parser test runs in milliseconds, and the cost of a suite is usually in setup, collection and the slowest worker. Report the two separately. A claim of faster CI needs a before/after measurement under [CI Gate Optimization](../ci-operations/ci-gate-optimization.mdx), and test identities must be compared, not counts.
+
+## Where to Go Next
+
+- [Test Lifecycle](./test-lifecycle.mdx) — the decision this discovery feeds: retain, consolidate or retire
+- [Aggregate Suite Budget](./aggregate-suite-budget.mdx) — consolidation mechanics and the assertion matrix
+- [Required Behavior](./required-behavior.mdx#the-four-execution-rules-rule-8-—-never-game-the-gate) — Rule 8 review requirements for weakening or removing assertions
+- [AI-Assisted Suite Audit](../ci-operations/ai-suite-audit.mdx) — how a duplicate finding fits a whole-suite cost review

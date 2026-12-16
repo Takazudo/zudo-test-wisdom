@@ -1,0 +1,241 @@
+---
+title: 過去の変更による選択ルールの再生
+description: 提案中の変更ベース選択ルールを、ゲートに入れる前に記録済みの履歴で試す -- 影響を受ける変更数と省かれるジョブ選択数を別々に数え、不明な入力を記録し、カバレッジが縮んだすべてのケースを調べる。
+sidebar_position: 15
+---
+
+## 採用する前に選択ルールの値札を確かめる
+
+高コストなジョブを省く提案は、たいてい説得力のある話と一緒にやってきます。「テストだけの変更にE2Eスイートは要らない」。しかしその話は、その条件が実際にどれだけの頻度で成り立つかについて何も語っていません。実際の変更がほとんど該当しないルールはほとんど何も節約せず、それでいて誰かが保守しなければならない境界を1つ増やします。一方で、もっと単純な別のルールの方がはるかに多くの変更をカバーするかもしれません。
+
+再生（replay）はこの頻度の問いに安く答えます。記録済みの変更を取り出し、同じ変更パスを現行のセレクタと提案中のセレクタに渡し、ジョブの集合を **変更ごとに** 比較します。有効な入力モデルとは何かは[変更範囲に応じた検証](./change-scoped-verification.mdx)が定義します。このページは提案されたモデルを履歴に照らして確かめる方法を示し、ルールを実際に導入して本物の所要時間を測れるようになったら[CIゲートの最適化](./ci-gate-optimization.mdx)に引き継ぎます。
+
+<Note>
+
+再生が予測するのは **選択** であって、節約ではありません。あるルールがどのジョブを省いたはずかは分かりますが、ルールが実際に動くまで、分数・キュー時間・請求額については何も分かりません。
+
+</Note>
+
+## ステップ1：問いと分母を決める
+
+結果の意味は分母が決めます。何かを抽出する前に選んでください。
+
+- **mainへのpush。** 先端のコミットを固定し、範囲を区切ったfirst-parentの窓を取ります（例：直近200マージ）。first-parentの各ステップが、mainから見た1つの変更です。
+- **PRの更新。** CIが記録していれば、PRチェックが実際に走ったbase/headの組を使います。6回更新されたPRは6回の選択であり、各更新のbaseは、今日計算するmerge baseと同じとは限りません。
+
+次に、履歴の形が件数をどう歪めるかを書き留めます。
+
+- **squashマージ** は多数のPR更新を1つの変更にまとめます。途中のpushで役立ったはずのルールは、実際より役に立たないように見えます。
+- **バッチやmerge queueによるマージ** は複数のPRを結合するため、1つの変更の中に、一緒にpushされたことのないパスが混ざることがあります。
+- **取り消された・後続に置き換えられたrun** は、結果が残らなくても選択としては存在しました。問いがrunnerの負荷についてである場合にだけ数えます。
+- **履歴の欠落**（shallow clone、削除されたブランチ、force pushされたbase）は、baseが不明な変更を生みます。それらは明示的なステータス付きで分母に残し、黙って落とすことはしません。
+
+## ステップ2：古いコードを実行せずに変更パスを抽出する
+
+抽出は読み取り専用です。first-parentの各マージをその第1親と比較するだけで、過去のコードをcheckoutも実行もしません。悪意のある、あるいは壊れた古いrevisionが再生用のマシンで動くことはありません。
+
+```bash
+set -u
+mkdir -p replay
+tip=$(git rev-parse origin/main)
+git rev-list --first-parent --max-count=200 "$tip" > replay/revs.txt
+: > replay/status.tsv
+while read -r rev; do
+  if ! parent=$(git rev-parse --verify --quiet "$rev^1"); then
+    printf '%s\tunknown-base\n' "$rev" >> replay/status.tsv
+    continue
+  fi
+  # -z keeps spaces and non-ASCII names intact; --no-renames lists both sides of a move.
+  if git diff --no-renames --name-only -z "$parent" "$rev" > "replay/$rev.paths"; then
+    if [ -s "replay/$rev.paths" ]; then status=ok; else status=empty; fi
+  else
+    status=diff-failed
+  fi
+  printf '%s\t%s\n' "$rev" "$status" >> replay/status.tsv
+done < replay/revs.txt
+```
+
+正しさを支えるのは3つの細部です。
+
+- **`-z`** はパスをNUL区切りで書き出します。改行や空白で分割すると空白を含む名前が壊れ、Gitのデフォルトのクォートは非ASCIIの名前を書き換えます。
+- **`--no-renames`** は移動を削除と追加の2つとして報告します。リネーム検出が有効だと、`packages/parser/` から `apps/server/` へ移したファイルは新しいパスしか表示されず、parserがファイルを失ったことをセレクタは知りません。
+- **明示的なステータス。** `unknown-base`（このclone内に親がない）、`empty`（第1親と同一のマージ）、`diff-failed` は記録し、飛ばしません。これらを黙って落とす再生は、実在する履歴よりきれいな履歴を報告します。
+
+<Warning>
+
+再生は調査であって、実際の判断の証拠ではありません。マージやリリースは引き続き[最後に検証済みのbaseline](./change-scoped-verification.mdx#選択と再利用は別の問い)、つまり必須の検証が実際に通ったrevisionと比較します。過去のコミットの第1親と比較するのではありません。
+
+</Warning>
+
+## ステップ3：両方のセレクタに同じ入力を渡す
+
+同じパスのリストに対して、**現行** のセレクタと **提案** のセレクタを、今日信頼できるコードで動かします。過去のrevisionからセレクタをimportしてはいけません。それは古いコードの実行であり、ステップ2でまさに避けたことです。
+
+再生がどの依存グラフを使ったかを明記します。**現在のグラフ** は今日のimportグラフと宣言済みの読み手を古いパスリストに適用するもので、手軽ですが、過去に存在して後に消えた読み手を見落とすことがあります。**再構築したグラフ** はrevisionごとにソースから（実行せずに）グラフを組み直すもので、より忠実ですがはるかに手間がかかります。多くの再生は現在のグラフを使い、そう明記します。
+
+### 実例
+
+以下のスクリプトは自己完結しており、小さなエディタのワークスペースから作った **合成の** 10件の履歴を使います。`packages/parser` パッケージを `apps/editor`（レンダラー）と `apps/server` がimportしています。ジョブは `unit`、`lint`、`server-e2e`、`renderer-e2e` の4つです。現行のセレクタは `packages/` 配下のすべてのパスを4つ全部のジョブへ送ります。提案のセレクタはパッケージのテストファイルを所有パッケージ内（`unit` と `lint`）にとどめ、2つの読み手を訂正します。
+
+```js
+// replay-selectors.mjs -- compare two selectors on a recorded, SYNTHETIC history.
+// Run: node replay-selectors.mjs   (no dependencies, reads nothing from disk)
+const ALL = ["unit", "lint", "server-e2e", "renderer-e2e"];
+
+// Each change: id, status ("ok" | "unknown-base" | "empty" | "diff-failed"),
+// and every changed path (both sides of a rename, as git diff --no-renames prints them).
+const history = [
+  { id: "c1", status: "ok", paths: ["packages/parser/test/heading.test.ts"] },
+  { id: "c2", status: "ok", paths: ["packages/parser/test/list.test.ts"] },
+  { id: "c3", status: "ok", paths: ["packages/parser/test/list.test.ts", "apps/editor/src/preview.ts"] },
+  { id: "c4", status: "ok", paths: ["packages/parser/test/table.test.ts", "test/fixtures/shared/doc.md"] },
+  { id: "c5", status: "ok", paths: ["docs/testing.md"] },
+  { id: "c6", status: "ok", paths: ["scripts/check-smoke-spec.mjs"] },
+  { id: "c7", status: "ok", paths: ["packages/parser/src/legacy-bridge.ts", "apps/server/src/legacy-bridge.ts"] },
+  { id: "c8", status: "ok", paths: ["test/fixtures/render/table.md"] },
+  { id: "c9", status: "unknown-base", paths: [] },
+  { id: "c10", status: "empty", paths: [] },
+];
+
+const rule = (test, jobs) => ({ test, jobs });
+const prefix = (p) => (path) => path.startsWith(p);
+
+// Current selector, as it exists today.
+const current = [
+  rule(prefix("packages/"), ALL),
+  rule(prefix("apps/server/"), ["unit", "lint", "server-e2e"]),
+  rule(prefix("apps/editor/"), ["unit", "lint", "renderer-e2e"]),
+  rule(prefix("test/fixtures/shared/"), ALL),
+  rule(prefix("test/fixtures/render/"), ["unit", "lint", "server-e2e"]),
+  rule(prefix("docs/"), ["lint"]),
+  rule(prefix("scripts/"), ["lint"]),
+];
+
+// Proposed selector: package tests stay with their owner; two readers corrected.
+const proposed = [
+  rule((p) => /^packages\/[^/]+\/test\//.test(p), ["unit", "lint"]),
+  rule(prefix("packages/"), ALL),
+  rule(prefix("apps/server/"), ["unit", "lint", "server-e2e"]),
+  rule(prefix("apps/editor/"), ["unit", "lint", "renderer-e2e"]),
+  rule(prefix("test/fixtures/shared/"), ALL),
+  rule(prefix("test/fixtures/render/"), ["unit", "lint", "renderer-e2e"]),
+  rule(prefix("docs/"), ["lint"]),
+  rule((p) => p === "scripts/check-smoke-spec.mjs", ["lint", "renderer-e2e"]),
+  rule(prefix("scripts/"), ["lint"]),
+];
+
+// First matching rule wins per path; jobs from all paths are unioned.
+// No match, an unknown base or a failed diff selects everything.
+function select(rules, change) {
+  if (change.status === "empty") return null;
+  if (change.status !== "ok") return new Set(ALL);
+  const jobs = new Set();
+  for (const path of change.paths) {
+    const hit = rules.find((r) => r.test(path));
+    for (const job of hit ? hit.jobs : ALL) jobs.add(job);
+  }
+  return jobs;
+}
+
+const totals = { compared: 0, empty: 0, omittedChanges: 0, omitted: 0, addedChanges: 0, added: 0, unchanged: 0 };
+const omittedByJob = {};
+for (const change of history) {
+  const a = select(current, change);
+  const b = select(proposed, change);
+  if (a === null) { totals.empty++; console.log(`${change.id}\tempty\t(recorded, not compared)`); continue; }
+  totals.compared++;
+  const removed = [...a].filter((j) => !b.has(j));
+  const added = [...b].filter((j) => !a.has(j));
+  const kept = [...a].filter((j) => b.has(j));
+  if (removed.length) { totals.omittedChanges++; totals.omitted += removed.length; }
+  if (added.length) { totals.addedChanges++; totals.added += added.length; }
+  if (!removed.length && !added.length) totals.unchanged++;
+  for (const j of removed) omittedByJob[j] = (omittedByJob[j] ?? 0) + 1;
+  console.log(`${change.id}\t${change.status}\tkept=${kept.join(",") || "-"}\tremoved=${removed.join(",") || "-"}\tadded=${added.join(",") || "-"}`);
+}
+console.log(JSON.stringify(totals));
+console.log("omitted per job:", JSON.stringify(omittedByJob));
+
+// A third idea: skip server-e2e when a change touches only server Markdown.
+const eligible = history.filter(
+  (c) => c.status === "ok" && c.paths.every((p) => /^apps\/server\/.*\.md$/.test(p)),
+);
+console.log("server-markdown rule eligible:", eligible.length);
+```
+
+Node 22以降での期待される出力：
+
+```text
+c1	ok	kept=unit,lint	removed=server-e2e,renderer-e2e	added=-
+c2	ok	kept=unit,lint	removed=server-e2e,renderer-e2e	added=-
+c3	ok	kept=unit,lint,renderer-e2e	removed=server-e2e	added=-
+c4	ok	kept=unit,lint,server-e2e,renderer-e2e	removed=-	added=-
+c5	ok	kept=lint	removed=-	added=-
+c6	ok	kept=lint	removed=-	added=renderer-e2e
+c7	ok	kept=unit,lint,server-e2e,renderer-e2e	removed=-	added=-
+c8	ok	kept=unit,lint	removed=server-e2e	added=renderer-e2e
+c9	unknown-base	kept=unit,lint,server-e2e,renderer-e2e	removed=-	added=-
+c10	empty	(recorded, not compared)
+{"compared":9,"empty":1,"omittedChanges":4,"omitted":6,"addedChanges":2,"added":2,"unchanged":4}
+omitted per job: {"server-e2e":4,"renderer-e2e":2}
+server-markdown rule eligible: 0
+```
+
+### まず中核の4件を読む
+
+c1〜c4は、この提案が想定しているケースです。
+
+| 変更 | パス | 現行 | 提案 | 省かれる |
+| --- | --- | --- | --- | --- |
+| c1 | parserのテストのみ | 4ジョブすべて | `unit`、`lint` | `server-e2e`、`renderer-e2e` |
+| c2 | parserのテストのみ | 4ジョブすべて | `unit`、`lint` | `server-e2e`、`renderer-e2e` |
+| c3 | parserのテスト + レンダラーのソース | 4ジョブすべて | `unit`、`lint`、`renderer-e2e` | `server-e2e` |
+| c4 | parserのテスト + 共有フィクスチャ | 4ジョブすべて | 4ジョブすべて | なし |
+
+これで **影響を受ける変更は3件、省かれるジョブ選択は5件** です。次にジョブごとに合計してみます。`server-e2e` は3件の変更で、`renderer-e2e` は2件で省かれ、合計は5です。これを「5件の変更が恩恵を受ける」と報告すると、c1とc2がどちらのジョブ別カウントにも現れるため、影響を受ける変更を2件多く数えることになります。2つの数字は分けておきます。影響を受ける変更数は開発者が違いを目にする頻度を、省かれる選択数はどれだけのジョブ作業が消えるかを示します。
+
+### 続いて同じ窓のエッジケース
+
+| 変更 | ケース | 期待される結果 |
+| --- | --- | --- |
+| c5 | ドキュメントのみ | 両方とも `lint`。変化なし |
+| c6 | smokeのspecを読むスクリプト | 提案は `renderer-e2e` を **追加** する。現行は選択が足りなかった |
+| c7 | `packages/parser/src/` から `apps/server/src/` へのリネーム | 両側が列挙される。parser側が両セレクタで全ジョブを選ぶ。変化なし |
+| c8 | レンダー用フィクスチャ | サイズは同じ（どちらも3ジョブ）だが **集合が異なる**。`server-e2e` が外れ `renderer-e2e` が入る |
+| c9 | baseが取得できない | 両方とも全ジョブ。変化なしとして数え、不明として印を付ける |
+| c10 | 空のdiff | 記録するが比較しない |
+
+窓全体では、比較した9件のうち、省略のある変更が4件（6選択）、追加のある変更が2件（2選択）、変化なしが4件です。要約で見失いやすいケースが2つあります。
+
+- **c8は両セレクタでジョブ数が同じです。** 件数だけを比較するレポートは変化なしと判定します。集合を比較してください。
+- **server-markdownルールは該当する変更が0件です。** 正しいルールかもしれませんが、追加する価値があるとは限りません。一度も発火しない境界にも保守とレビューは必要です。
+
+## ステップ4：カバレッジが縮んだケースをすべて調べる
+
+頻度は安全性を証明しません。省略のある各変更について、省かれたジョブが読むものが実際に変わっていないかを問います。
+
+- **実際の読み手を確認する。** 提案ルールは、`packages/parser/test/` のファイルを読むのはparser自身のテストだけだと仮定しています。importグラフと、import以外の宣言済みの読み手（実行時に読まれるフィクスチャ、ディレクトリを走査するスクリプト）でそれを確かめます。方法は[変更範囲に応じた検証](./change-scoped-verification.mdx#パッケージ間の依存とファイルの読み手を分ける)にあります。
+- **ネガティブコントロールを置く。** c4がその1つです。テストの編集と共有フィクスチャの組は、今もすべてを選ばなければなりません。もう1つ有用なのは、`apps/server/test/` がimportするテストヘルパーです。そのimportが存在する以上、「テストだけ」のパスは `server-e2e` まで広がらなければなりません。コントロールのケースで提案セレクタがジョブを省くなら、どれほど稀なケースでもルールが誤っています。
+- **過去の失敗を確認する。** 窓の中で、省かれるジョブが捕まえた失敗を列挙します。parserのテストだけの変更で `server-e2e` が失敗したことがあるなら、ルールを信頼する前にその理由を突き止めます。
+
+## ステップ5：導入後に検証する
+
+再生が与えるのは予測です。導入後は本物のワークフローで計測します。
+
+- ルールが省くジョブの所要時間、リトライ、キュー時間。[CIゲートの最適化](./ci-gate-optimization.mdx#ステップ1：時計を最初に定義する)で定義した時計を使います。
+- **最も長い並列ジョブ。** クリティカルパス上にないジョブを省けば、runnerの分数は減っても待ち時間は変わりません。
+- 絞った選択が見逃し、後のフル実行で見つかった失敗。
+
+古いルールはいつでも戻せるようにしておきます（設定フラグ、すぐrevertできるコミット、手動の「フル実行」入力など）。そして、ルールに起因する見逃しが1件出たら戻す、といった発動条件を明記します。
+
+## 再生では分からないこと
+
+- **節約できた時間やお金。** それらは所要時間・並列度・runnerの単価に依存し、本物の実行でしか分かりません。
+- **グラフが知らない読み手。** 現在のグラフは過去の読み手を見落とし、どのグラフも宣言されていない実行時の読み込みを見落とします。
+- **不明な入力での振る舞い。** ここでは不明なbaseや失敗したdiffをフル選択として記録しています。それは安全側の答えであって、ルールが問題なかったはずだという証拠ではありません。
+
+## 次に読むページ
+
+- [変更範囲に応じた検証](./change-scoped-verification.mdx) — セレクタが守るべき入力モデル、パッケージの境界、smokeの選択方針
+- [CIゲートの最適化](./ci-gate-optimization.mdx) — 正しい時計と十分なサンプルで導入を計測する
+- [AIによるテストスイートの精査](./ai-suite-audit.mdx) — スイート全体のコスト見直しの中で再生が占める位置

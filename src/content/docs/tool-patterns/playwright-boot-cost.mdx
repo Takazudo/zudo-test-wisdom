@@ -1,0 +1,218 @@
+---
+title: Playwright Boot Cost
+description: Trace how many times each Playwright test starts the app, remove the preliminary navigation a seeded test never needed, and keep the reloads that prove persistence.
+sidebar_position: 6
+---
+
+## The Test That Starts the App Twice
+
+A shared setup helper visits the root and waits for the app. A seeded test calls the helper, writes its seed into storage, then visits the root **again** so the app reads the seed. The test pays for two app starts before its first meaningful assertion.
+
+The first start is not just slow. It can:
+
+- emit console errors before the test's own monitoring starts, so they are never seen;
+- write state — a migrated settings key, a "last opened" record, a service worker — that quietly changes what the second start does;
+- leave the test asserting against a page whose history it does not control.
+
+[Playwright Patterns](./playwright-patterns.mdx#price-the-per-test-fixture-boot) prices this kind of helper across a suite. This page traces exactly which lifecycle each test needs, so the extra start can be removed without losing the starts that matter. [Aggregate Suite Budget](../decision-guide/aggregate-suite-budget.mdx) covers what to do once several tests share the same single start.
+
+## Step 1: Count Documents, Not Navigation Events
+
+Three different things get called "a navigation," and only one of them is an app boot:
+
+- **A top-level document load.** A new HTML document in the main frame: `page.goto`, `page.reload`, a full-page link. This is what re-runs your app's startup code.
+- **A redirect.** `GET /old` answering `302 → /` is two HTTP requests and **one** document.
+- **A client-side route change or iframe.** `history.pushState` / `replaceState` and a document loaded in an iframe do not restart the app in the main frame.
+
+`page.on("framenavigated")` fires for several of these, so it overcounts. An init script runs once per new document in every frame, which makes it a precise probe when it reports only from the main frame. Readiness is counted separately, from an event the app emits when startup finishes.
+
+```ts
+// e2e/support/boot-probe.ts
+import type { Page } from "@playwright/test";
+
+export type BootLog = { documents: string[]; ready: number };
+
+export async function attachBootProbe(page: Page): Promise<BootLog> {
+  const log: BootLog = { documents: [], ready: 0 };
+  await page.exposeBinding("__bootProbe", ({ frame }, kind: string) => {
+    if (frame !== page.mainFrame()) return; // iframes are not app boots
+    if (kind === "document") log.documents.push(new URL(frame.url()).pathname);
+    if (kind === "ready") log.ready += 1;
+  });
+  await page.addInitScript(() => {
+    const probe = (window as any).__bootProbe;
+    probe("document");
+    window.addEventListener("app:ready", () => probe("ready"));
+  });
+  return log;
+}
+```
+
+Attach the probe before the first navigation. Against an app that is reached through `GET /old` (a redirect to `/`), contains an iframe, and calls `history.replaceState` to `/editor` during startup, one `page.goto("/old")` logs:
+
+```text
+{ documents: ["/"], ready: 1 }
+```
+
+One document and one readiness signal. The redirect, the iframe and the client-side route change add nothing. A `page.reload()` after the route change adds `"/editor"` and a second ready.
+
+## Step 2: Let the Helper Own the Only Navigation
+
+The helper before the change, and the two kinds of caller:
+
+```ts
+// e2e/support/open-app.ts -- before
+import { expect, type Page } from "@playwright/test";
+
+export async function openApp(page: Page) {
+  await page.goto("/old");
+  await expect(page.getByTestId("app-ready")).toBeVisible();
+}
+```
+
+```ts
+// e2e/draft.spec.ts -- before
+test("shows an empty draft by default", async ({ page }) => {
+  await openApp(page); // 1 document: the helper's goto is this test's only navigation
+  await expect(page.getByLabel("Draft")).toHaveValue("");
+});
+
+test("restores a saved draft", async ({ page }) => {
+  await openApp(page); // document 1
+  await page.evaluate(() => localStorage.setItem("draft", "Hello"));
+  await page.goto("/"); // document 2, the one the test actually needs
+  await expect(page.getByTestId("app-ready")).toBeVisible();
+  await expect(page.getByLabel("Draft")).toHaveValue("Hello");
+});
+```
+
+The default test depends on the helper's navigation — it has no `goto` of its own — so the helper must keep navigating. The seeded test needs the seed to exist **before** the first document runs. Give the helper an optional seed and install it with an init script, which runs before any page script:
+
+```ts
+// e2e/support/open-app.ts -- after
+import { expect, type Page } from "@playwright/test";
+
+export async function openApp(page: Page, options: { seed?: Record<string, string> } = {}) {
+  if (options.seed) {
+    await page.addInitScript((seed) => {
+      // Seed once per tab: a later reload must see what the test wrote, not the seed again.
+      if (window !== window.top || sessionStorage.getItem("__seeded")) return;
+      sessionStorage.setItem("__seeded", "1");
+      for (const [key, value] of Object.entries(seed)) localStorage.setItem(key, value);
+    }, options.seed);
+  }
+  await page.goto("/old");
+  await expect(page.getByTestId("app-ready")).toBeVisible();
+}
+```
+
+```ts
+// e2e/draft.spec.ts -- after
+test("shows an empty draft by default", async ({ page }) => {
+  await openApp(page); // unchanged caller, 1 document
+  await expect(page.getByLabel("Draft")).toHaveValue("");
+});
+
+test("restores a saved draft", async ({ page }) => {
+  await openApp(page, { seed: { draft: "Hello" } }); // 1 document
+  await expect(page.getByLabel("Draft")).toHaveValue("Hello");
+});
+```
+
+Everything that must observe startup has to be in place before that single `goto`: the viewport, console and page-error listeners, `page.route` handlers, and every init script. Wait on an observable readiness condition — a ready marker, a role, an event — rather than `networkidle` or a fixed sleep.
+
+`storageState` is the alternative when a whole `describe` shares one seed: it is applied once when the context is created, never reapplied on reload, and needs a known origin. An init script without the once-per-tab guard runs on **every** document, including the reload in Step 4, and silently reseeds.
+
+## Step 3: Know What a Fresh Context Already Isolates
+
+Playwright's default `page` fixture gives each test a new `BrowserContext` with empty cookies, `localStorage`, `sessionStorage` and IndexedDB. A preliminary visit made only to "start clean" is usually redundant. It is **not** redundant when:
+
+- the suite reuses a context or page across tests (a worker-scoped fixture, `test.describe.configure({ mode: "serial" })` with a shared page);
+- `storageState` or a persistent profile (`launchPersistentContext`) preloads state;
+- the server keeps per-user or global state between tests;
+- a fixture needs the page to be on the origin first, for example to call `page.evaluate(() => localStorage...)`, which throws on `about:blank`.
+
+Before dropping a first visit, check that it had no intended side effect. Attach the boot probe, log storage keys and server writes after the first document, and run the old and new versions side by side. If the first visit wrote a key that the test later depends on, that key belongs in the explicit seed, not in an accidental boot.
+
+## Step 4: Keep the Reloads That Are the Test
+
+Some second loads prove the behavior under test: persistence, restoration after reload, initialization order, session recovery. Keep those, and add a negative control that would catch the seed being re-applied:
+
+```ts
+test("keeps an edited draft after reload", async ({ page }) => {
+  await openApp(page, { seed: { draft: "Hello" } }); // document 1
+  await page.getByLabel("Draft").fill("Hello, world");
+  await page.reload(); // document 2 -- this reload is the assertion's precondition
+  await expect(page.getByTestId("app-ready")).toBeVisible();
+  await expect(page.getByLabel("Draft")).toHaveValue("Hello, world");
+});
+```
+
+Remove the once-per-tab guard from the seed script and this test fails with `"Hello"`: the reload re-ran the seed over the user's edit. That failure is the point. A persistence test that passes whether or not state was reseeded proves nothing about persistence.
+
+The same care applies to negative assertions such as "no error toast appears." Keep the start point and the duration of the observation window: a `not.toBeVisible()` that used to run after two boots and now runs after one may finish before the startup work that would have produced the toast. Wait for the readiness signal first, then assert absence.
+
+## Expected Counts for the Three Examples
+
+| Test | Before | After | What must still be observed |
+| --- | --- | --- | --- |
+| shows an empty draft by default | 1 document, 1 ready | 1 document, 1 ready | empty draft |
+| restores a saved draft | 2 documents, 2 ready | 1 document, 1 ready | seeded `"Hello"` in the UI |
+| keeps an edited draft after reload | 2 documents, 2 ready | 2 documents, 2 ready | `"Hello, world"` after reload; fails if reseeded |
+
+Assert the counts in the probe test itself, so a later helper change that adds a hidden navigation is caught:
+
+```ts
+test("seeded start boots once", async ({ page }) => {
+  const boot = await attachBootProbe(page);
+  const errors: string[] = [];
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  await openApp(page, { seed: { layout: "broken" } });
+  expect(boot).toEqual({ documents: ["/"], ready: 1 });
+  expect(errors).toContain("layout: cannot restore"); // the guard sees the first and only start
+});
+```
+
+The last assertion proves the startup console guard is attached early enough: a deliberately broken seed produces an error during the only boot, and the guard records it. In the before shape, a guard attached by the test after `openApp` only ever saw the second document.
+
+## Step 5: Merge Read-Only Checks That Share One Start
+
+Once each test starts the app once, several read-only checks of the same starting state can share that start. Use named steps for reporting and soft assertions for independent results; keep prerequisite actions strict:
+
+```ts
+test("editor chrome on a seeded start", async ({ page }) => {
+  await openApp(page, { seed: { draft: "Hello" } });
+  await test.step("chrome", async () => {
+    await expect.soft(page.getByRole("banner")).toContainText("Editor");
+    await expect.soft(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+  await test.step("content", async () => {
+    await expect.soft(page.getByLabel("Draft")).toHaveValue("Hello");
+  });
+});
+```
+
+Keep separate starts when the tests write divergent state, need incompatible seeds, or are genuinely independent scenarios. [`test.step` shares one test timeout](./playwright-patterns.mdx#test-step-shares-one-test-timeout), so a merged test spends one budget for all its steps. A long merged test also shards worse — it cannot be split across workers — and one red result now covers several properties. The existing advice to keep independent scenarios in separate tests still applies; this merge is for read-only checks of one state.
+
+## Measure the Change Without Changing the Conditions
+
+Compare runs with the same browser versions, application bundle, worker count, `retries` and reporter. Run each side more than once and report the median. Then report separately:
+
+- top-level documents per test, from the probe;
+- wall time of the run, and the sum of test durations;
+- the slowest test and the slowest shard;
+- retries and skips;
+- exact test identities per browser project — listed with `npx playwright test --list` — compared in both directions, not as a count.
+
+For any intentional consolidation, map each retired test identity to the surviving assertion that replaced it.
+
+An improvement in one group can coexist with a slower overall CI run. Removing a boot from twenty seeded tests shortens those tests; if the slowest shard is dominated by another group, or new tests landed in the same window, the workflow can still take longer. Report the group's improvement as measured and the workflow change as measured, and do not attribute the whole workflow difference to this change.
+
+Do not buy a measurement by changing the conditions: no raised timeouts, no hidden retries, no state shared across tests to skip setup. Each of those makes the numbers better and the suite less trustworthy.
+
+## Where to Go Next
+
+- [Playwright Patterns](./playwright-patterns.mdx#price-the-per-test-fixture-boot) — pricing a setup helper across the suite, and the clear-helper trap
+- [Aggregate Suite Budget](../decision-guide/aggregate-suite-budget.mdx) — consolidation mechanics and the assertion matrix
+- [CI Gate Optimization](../ci-operations/ci-gate-optimization.mdx) — clocks, samples and identity proof for the full workflow
+- [AI-Assisted Suite Audit](../ci-operations/ai-suite-audit.mdx) — where boot cost fits in a whole-suite review

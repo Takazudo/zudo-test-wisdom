@@ -41,3 +41,78 @@ Use three separate validation paths:
 - **Reduced frequency or retirement:** name delayed/lost detection and the authorized risk decision. Do not call it equivalent assurance.
 
 A 20-minute job running asynchronously can remove 20 minutes of merge waiting while still consuming 20 runner-minutes. [Transient-red development](./transient-red-development.mdx) changes the critical path, not automatically the bill. [Change-scoped verification](./change-scoped-verification.mdx) has its own input-validity requirements. No savings percentage is assumed here.
+
+## Worked example: one slow workflow, end to end
+
+A compact, **synthetic** audit of the illustrative editor workspace used in [Change-Scoped Verification](./change-scoped-verification.mdx#separate-package-edges-from-file-readers): `packages/parser`, imported by `apps/editor` and `apps/server`. Every number below is invented for illustration and labelled measured, projected or delayed so the arithmetic can be checked from the published inputs.
+
+**Goal and budget.** Developer wait on `pr-checks`, one engineer-day of investigation. The jobs run in parallel:
+
+| Job | Typical duration |
+| --- | --- |
+| `parser:test` | 2m00s |
+| `editor:test` | 3m30s |
+| `server:test` | 4m00s |
+| `smoke:core` | 5m00s |
+| `smoke:matrix` (3 shards) | slowest shard 8m05s |
+
+The slowest matrix shard is the critical path. Anything that does not shorten it does not shorten the wait.
+
+### 1. Replay recent diffs before choosing a rule
+
+Three selection rules were replayed against the last 60 first-parent merges with [Historical Selection Replay](./historical-selection-replay.mdx):
+
+| Rule | Eligible changes | Omitted job selections | Projected effect |
+| --- | --- | --- | --- |
+| R1: parser test-only edits stay with the owner | 14 of 60 | 28 (`editor:test` + `server:test` × 14) | 14 × (3m30s + 4m00s) = 105 runner-minutes not run; wait unchanged, both jobs are off the critical path |
+| R2: export-dialog inner controls defer `smoke:matrix` | 3 of 60 | 9 (3 shards × 3) | critical path falls from 8m05s to 5m00s on 3 changes: 3 × 3m05s = 9m15s of wait across the window; adds delayed coverage |
+| R3: server Markdown skips `server:test` | 0 of 60 | 0 | none |
+
+R2 is the attractive one — it is the only rule that shortens the wait — and it applies to 5% of changes while adding a deferred saved-state risk and a truth table to maintain. R3 never fires. The audit adopts R1, keeps R2 documented but disabled until replay shows more eligible changes, and drops R3.
+
+### 2. Map each test change to retained evidence
+
+- **Duplicate unit check.** `headings > keeps the outline sequence` is retired; its assertions map one-to-one onto `headings > collects headings in order`, which also inherits the regression comment. A deliberate fault (drop the last heading) turns the survivor red. See [Duplicate Test Discovery](../decision-guide/duplicate-test-discovery.mdx).
+- **Whitespace variant kept.** `three spaces after the marker` looks like `one space after the marker` but tests a different input; it stays.
+- **Browser reload kept.** `keeps an edited draft after reload` still starts the app twice; the reload is the assertion's precondition.
+- **Preliminary navigation removed.** 18 seeded e2e tests drop the helper's extra start: 36 → 18 documents, verified with the boot probe in [Playwright Boot Cost](../tool-patterns/playwright-boot-cost.mdx).
+
+The retired unit test is a deleted assertion block, so it carries a linked issue and a fresh-context review under [Rule 8](../decision-guide/required-behavior.mdx#the-four-execution-rules-rule-8-—-never-game-the-gate). The removed navigation keeps every assertion; it still goes through the [assertion matrix](../decision-guide/aggregate-suite-budget.mdx#the-assertion-matrix-gate-matrix-first-deletion-second) for the 18 affected tests.
+
+### 3. Report before and after, labelled
+
+| Measure | Before | After | Kind |
+| --- | --- | --- | --- |
+| Unit test identities | 412 | 411 (1 retired, mapped above) | measured, `vitest list` |
+| E2E identities, Chromium project | 96 | 96, identical set in both directions | measured, `playwright test --list` |
+| Intended identity replacements | — | 1 (`keeps the outline sequence` → `collects headings in order`) | decision |
+| Documents in the 18 seeded tests | 36 | 18 | measured, boot probe |
+| Seeded group, local, 1 worker, median of 5 | 41.0s | 29.3s | measured |
+| Retries in the full workflow | 2 | 3, none in changed tests | measured |
+| Skips | 4 | 4 | measured |
+| Slowest full shard, median of 5 | 8m05s | 8m35s | measured |
+| Full workflow wall, median of 5 | 14m10s | 14m40s | measured |
+| Omitted job selections under R1 | — | 28 per 60 changes | projected |
+| Runner-minutes not run under R1 | — | 105 per 60 changes | projected |
+
+Check the arithmetic: 41.0s − 29.3s = 11.7s for 18 removed starts, about 0.65s each. That saving is serial; spread across four CI workers it is roughly 3s per worker, too small to see in a 14-minute workflow.
+
+The focused run improved and the full workflow took **longer**. Six new matrix specs landed on the slowest shard during the same window, and shard timings vary from run to run. Neither difference is attributed to this change: the report states the group improvement as measured, the workflow change as measured, and draws no causal line between them.
+
+### 4. Review, delayed coverage and rollback
+
+- **Independent review.** A fresh-context reviewer receives the selector diff, the replay output, the assertion mapping and the identity diffs — not the audit's conclusion — and checks that each removal maps to retained evidence.
+- **Coverage that now arrives later.** Under R1, `editor:test` and `server:test` no longer run before merge for parser test-only changes; they run on the push to `main`. The worst-case delay is one `main` run.
+- **Rollback.** R1 sits behind a selector flag. One `main` failure in `editor:test` or `server:test` traced to a parser test-only change turns the flag off until the reader map is fixed. Revisit R2 when replay shows at least 10 eligible changes in 60.
+
+The candidate report for this audit, in the fields above:
+
+| Field | Record |
+| --- | --- |
+| Target and role | `pr-checks` selection; parser unit suite; 18 seeded e2e tests |
+| Burden | 105 runner-minutes per 60 changes (projected); 11.7s serial per seeded run (measured) |
+| Guarantee mapping | 1 unit test mapped; 18 e2e tests keep all assertions; reload and whitespace cases retained |
+| Proposal | Adopt R1; remove preliminary navigation; retire one duplicate; defer R2; drop R3 |
+| Uncertainty and risk | Downstream suites delayed by one `main` run for parser test-only changes |
+| Validation and review | Replay, identity diffs, boot probe, deliberate faults, fresh-context review |
+| Effect and revisit | Group time measured; workflow time not improved; R1 flag rollback; R2 revisit at 10/60 |

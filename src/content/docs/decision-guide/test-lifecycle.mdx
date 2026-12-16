@@ -33,7 +33,7 @@ An untagged default means CI-safe **after admission**; it does not admit every s
 
 ## Map guarantees before moving down a level
 
-Equal final assertions do not mean equal boundary coverage. Split the original proof into **replaced / already covered elsewhere / retained / relinquished** parts. Keep the [assertion matrix and variant inventory](./aggregate-suite-budget.mdx) when consolidating.
+Equal final assertions do not mean equal boundary coverage. Split the original proof into **replaced / already covered elsewhere / retained / relinquished** parts. Keep the [assertion matrix and variant inventory](./aggregate-suite-budget.mdx) when consolidating. [Duplicate test discovery](./duplicate-test-discovery.mdx) shows how to find and check duplicate candidates before this decision.
 
 An E2E that clicks through a UI, saves, and compares a total to 42 covers calculation plus wiring, conversion, persistence, and display. Move value combinations to unit tests, but identify the thin integration evidence for the remaining joints. A shared boundary representative may support many cheaper cases. If a joint is relinquished, record the detection loss rather than claiming equivalence.
 

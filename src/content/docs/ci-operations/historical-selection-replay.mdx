@@ -1,0 +1,241 @@
+---
+title: Historical Selection Replay
+description: Test a proposed change-selection rule against recorded history before it touches a gate -- count affected changes and omitted job selections separately, record unknown inputs, and inspect every case where coverage shrank.
+sidebar_position: 15
+---
+
+## Price a Selection Rule Before Adopting It
+
+A proposal to skip an expensive job usually arrives with a convincing story: "test-only edits never need the end-to-end suites." The story says nothing about how often that condition actually holds. A rule that almost no real change qualifies for saves almost nothing and still adds a boundary someone has to maintain, while a second, simpler rule may cover far more changes.
+
+Replay answers the frequency question cheaply. Take recorded changes, feed the same changed paths to the current selector and to the proposed one, and compare the job sets **per change**. [Change-Scoped Verification](./change-scoped-verification.mdx) defines what a valid input model is. This page shows how to check a proposed model against history, and [CI Gate Optimization](./ci-gate-optimization.mdx) takes over once a rule is rolled out and real durations can be measured.
+
+<Note>
+
+Replay predicts **selections**, not savings. It says which jobs a rule would have omitted; it says nothing about minutes, queue time or the bill until the rule runs for real.
+
+</Note>
+
+## Step 1: Pick the Question and Its Denominator
+
+The denominator decides what the result means, so choose it before extracting anything.
+
+- **Main pushes.** Pin a tip commit and take a bounded first-parent window, for example the last 200 merges. Each first-parent step is one change as main saw it.
+- **PR updates.** Use the actual base/head pairs the PR checks ran against, if your CI records them. A PR updated six times is six selections, and the base of each update is not necessarily the merge base you would compute today.
+
+Then write down how the shape of the history distorts the count:
+
+- A **squash merge** turns many PR updates into one change; a rule that would have helped on intermediate pushes looks less useful.
+- A **batched or merge-queue merge** combines several PRs, so one change may mix paths that were never pushed together.
+- **Cancelled or superseded runs** existed as selections even though no result survived. Count them only if the question is about runner load.
+- **Missing history** — a shallow clone, a pruned branch, a force-pushed base — produces changes whose base is unknown. They stay in the denominator with an explicit status, never silently dropped.
+
+## Step 2: Extract Changed Paths Without Running Old Code
+
+Extraction is read-only. It compares each first-parent merge with its first parent and never checks out or executes historical code, so a malicious or broken old revision cannot run on the replay machine.
+
+```bash
+set -u
+mkdir -p replay
+tip=$(git rev-parse origin/main)
+git rev-list --first-parent --max-count=200 "$tip" > replay/revs.txt
+: > replay/status.tsv
+while read -r rev; do
+  if ! parent=$(git rev-parse --verify --quiet "$rev^1"); then
+    printf '%s\tunknown-base\n' "$rev" >> replay/status.tsv
+    continue
+  fi
+  # -z keeps spaces and non-ASCII names intact; --no-renames lists both sides of a move.
+  if git diff --no-renames --name-only -z "$parent" "$rev" > "replay/$rev.paths"; then
+    if [ -s "replay/$rev.paths" ]; then status=ok; else status=empty; fi
+  else
+    status=diff-failed
+  fi
+  printf '%s\t%s\n' "$rev" "$status" >> replay/status.tsv
+done < replay/revs.txt
+```
+
+Three details carry the correctness:
+
+- **`-z`** writes NUL-delimited paths. Splitting on newlines or spaces corrupts names with spaces, and Git's default quoting rewrites non-ASCII names.
+- **`--no-renames`** reports a move as a deletion plus an addition. With rename detection on, a file moved from `packages/parser/` into `apps/server/` shows only its new path, and the selector never sees that the parser lost a file.
+- **Explicit status.** `unknown-base` (no parent in this clone), `empty` (a merge identical to its first parent) and `diff-failed` are recorded, not skipped. A replay that quietly drops them reports a cleaner history than the one that exists.
+
+<Warning>
+
+Replay is research, not evidence for a real decision. A merge or release still compares against the [last verified baseline](./change-scoped-verification.mdx#selection-and-reuse-answer-different-questions) — the revision where required verification actually passed — not against the first parent of a historical commit.
+
+</Warning>
+
+## Step 3: Feed Identical Inputs to Both Selectors
+
+Run the **current** selector and the **proposed** selector on the same path lists, using code you trust today. Do not import a selector from a historical revision: that would execute old code, which Step 2 just avoided.
+
+State which dependency graph the replay used. A **current graph** is today's import graph and declared readers, applied to old path lists; it is easy, and it can miss a reader that existed in the past and was later removed. A **reconstructed graph** rebuilds the graph per revision from source without executing it; it is more faithful and much more work. Most replays use the current graph and say so.
+
+### The worked example
+
+The script below is self-contained and uses a **synthetic** ten-change history from a small editor workspace: a `packages/parser` package imported by `apps/editor` (renderer) and `apps/server`. Four jobs exist: `unit`, `lint`, `server-e2e` and `renderer-e2e`. The current selector sends every `packages/` path to all four jobs. The proposed selector keeps package test files with their owner (`unit` and `lint`) and corrects two readers.
+
+```js
+// replay-selectors.mjs -- compare two selectors on a recorded, SYNTHETIC history.
+// Run: node replay-selectors.mjs   (no dependencies, reads nothing from disk)
+const ALL = ["unit", "lint", "server-e2e", "renderer-e2e"];
+
+// Each change: id, status ("ok" | "unknown-base" | "empty" | "diff-failed"),
+// and every changed path (both sides of a rename, as git diff --no-renames prints them).
+const history = [
+  { id: "c1", status: "ok", paths: ["packages/parser/test/heading.test.ts"] },
+  { id: "c2", status: "ok", paths: ["packages/parser/test/list.test.ts"] },
+  { id: "c3", status: "ok", paths: ["packages/parser/test/list.test.ts", "apps/editor/src/preview.ts"] },
+  { id: "c4", status: "ok", paths: ["packages/parser/test/table.test.ts", "test/fixtures/shared/doc.md"] },
+  { id: "c5", status: "ok", paths: ["docs/testing.md"] },
+  { id: "c6", status: "ok", paths: ["scripts/check-smoke-spec.mjs"] },
+  { id: "c7", status: "ok", paths: ["packages/parser/src/legacy-bridge.ts", "apps/server/src/legacy-bridge.ts"] },
+  { id: "c8", status: "ok", paths: ["test/fixtures/render/table.md"] },
+  { id: "c9", status: "unknown-base", paths: [] },
+  { id: "c10", status: "empty", paths: [] },
+];
+
+const rule = (test, jobs) => ({ test, jobs });
+const prefix = (p) => (path) => path.startsWith(p);
+
+// Current selector, as it exists today.
+const current = [
+  rule(prefix("packages/"), ALL),
+  rule(prefix("apps/server/"), ["unit", "lint", "server-e2e"]),
+  rule(prefix("apps/editor/"), ["unit", "lint", "renderer-e2e"]),
+  rule(prefix("test/fixtures/shared/"), ALL),
+  rule(prefix("test/fixtures/render/"), ["unit", "lint", "server-e2e"]),
+  rule(prefix("docs/"), ["lint"]),
+  rule(prefix("scripts/"), ["lint"]),
+];
+
+// Proposed selector: package tests stay with their owner; two readers corrected.
+const proposed = [
+  rule((p) => /^packages\/[^/]+\/test\//.test(p), ["unit", "lint"]),
+  rule(prefix("packages/"), ALL),
+  rule(prefix("apps/server/"), ["unit", "lint", "server-e2e"]),
+  rule(prefix("apps/editor/"), ["unit", "lint", "renderer-e2e"]),
+  rule(prefix("test/fixtures/shared/"), ALL),
+  rule(prefix("test/fixtures/render/"), ["unit", "lint", "renderer-e2e"]),
+  rule(prefix("docs/"), ["lint"]),
+  rule((p) => p === "scripts/check-smoke-spec.mjs", ["lint", "renderer-e2e"]),
+  rule(prefix("scripts/"), ["lint"]),
+];
+
+// First matching rule wins per path; jobs from all paths are unioned.
+// No match, an unknown base or a failed diff selects everything.
+function select(rules, change) {
+  if (change.status === "empty") return null;
+  if (change.status !== "ok") return new Set(ALL);
+  const jobs = new Set();
+  for (const path of change.paths) {
+    const hit = rules.find((r) => r.test(path));
+    for (const job of hit ? hit.jobs : ALL) jobs.add(job);
+  }
+  return jobs;
+}
+
+const totals = { compared: 0, empty: 0, omittedChanges: 0, omitted: 0, addedChanges: 0, added: 0, unchanged: 0 };
+const omittedByJob = {};
+for (const change of history) {
+  const a = select(current, change);
+  const b = select(proposed, change);
+  if (a === null) { totals.empty++; console.log(`${change.id}\tempty\t(recorded, not compared)`); continue; }
+  totals.compared++;
+  const removed = [...a].filter((j) => !b.has(j));
+  const added = [...b].filter((j) => !a.has(j));
+  const kept = [...a].filter((j) => b.has(j));
+  if (removed.length) { totals.omittedChanges++; totals.omitted += removed.length; }
+  if (added.length) { totals.addedChanges++; totals.added += added.length; }
+  if (!removed.length && !added.length) totals.unchanged++;
+  for (const j of removed) omittedByJob[j] = (omittedByJob[j] ?? 0) + 1;
+  console.log(`${change.id}\t${change.status}\tkept=${kept.join(",") || "-"}\tremoved=${removed.join(",") || "-"}\tadded=${added.join(",") || "-"}`);
+}
+console.log(JSON.stringify(totals));
+console.log("omitted per job:", JSON.stringify(omittedByJob));
+
+// A third idea: skip server-e2e when a change touches only server Markdown.
+const eligible = history.filter(
+  (c) => c.status === "ok" && c.paths.every((p) => /^apps\/server\/.*\.md$/.test(p)),
+);
+console.log("server-markdown rule eligible:", eligible.length);
+```
+
+Expected output with Node 22 or newer:
+
+```text
+c1	ok	kept=unit,lint	removed=server-e2e,renderer-e2e	added=-
+c2	ok	kept=unit,lint	removed=server-e2e,renderer-e2e	added=-
+c3	ok	kept=unit,lint,renderer-e2e	removed=server-e2e	added=-
+c4	ok	kept=unit,lint,server-e2e,renderer-e2e	removed=-	added=-
+c5	ok	kept=lint	removed=-	added=-
+c6	ok	kept=lint	removed=-	added=renderer-e2e
+c7	ok	kept=unit,lint,server-e2e,renderer-e2e	removed=-	added=-
+c8	ok	kept=unit,lint	removed=server-e2e	added=renderer-e2e
+c9	unknown-base	kept=unit,lint,server-e2e,renderer-e2e	removed=-	added=-
+c10	empty	(recorded, not compared)
+{"compared":9,"empty":1,"omittedChanges":4,"omitted":6,"addedChanges":2,"added":2,"unchanged":4}
+omitted per job: {"server-e2e":4,"renderer-e2e":2}
+server-markdown rule eligible: 0
+```
+
+### Read the core four changes first
+
+Changes c1–c4 are the case the proposal was written for:
+
+| Change | Paths | Current | Proposed | Omitted |
+| --- | --- | --- | --- | --- |
+| c1 | parser test only | all 4 jobs | `unit`, `lint` | `server-e2e`, `renderer-e2e` |
+| c2 | parser test only | all 4 jobs | `unit`, `lint` | `server-e2e`, `renderer-e2e` |
+| c3 | parser test + renderer source | all 4 jobs | `unit`, `lint`, `renderer-e2e` | `server-e2e` |
+| c4 | parser test + shared fixture | all 4 jobs | all 4 jobs | none |
+
+That is **three affected changes and five omitted job selections**. Now sum per job instead: `server-e2e` is omitted in three changes and `renderer-e2e` in two, which adds up to five. Reporting that as "five changes benefit" overcounts the affected changes by two, because c1 and c2 each appear in both per-job counts. Keep the two numbers separate: affected changes tell you how often developers see a difference; omitted selections tell you how much job work disappears.
+
+### Then the edge cases in the same window
+
+| Change | Case | Expected result |
+| --- | --- | --- |
+| c5 | docs only | `lint` under both; unchanged |
+| c6 | a script that reads smoke specs | proposed **adds** `renderer-e2e`; the current selector under-selected |
+| c7 | rename from `packages/parser/src/` into `apps/server/src/` | both sides listed; the parser side selects all jobs under both; unchanged |
+| c8 | render fixture | equal size (3 jobs each) but **different sets**: `server-e2e` out, `renderer-e2e` in |
+| c9 | unavailable base | all jobs under both; counted as unchanged, flagged unknown |
+| c10 | empty diff | recorded, not compared |
+
+Across the window that is 4 changes with omissions (6 selections), 2 changes with additions (2 selections), and 4 unchanged out of 9 compared. Two cases are easy to lose in a summary:
+
+- **c8 has the same job count under both selectors.** A report that compares only counts would call it unchanged. Compare sets.
+- **The server-markdown rule has zero eligible changes.** It might be correct and still not worth adding; a boundary that never fires still needs maintenance and review.
+
+## Step 4: Inspect Every Case Where Coverage Shrank
+
+Frequency does not establish safety. For each change with an omission, ask whether anything that the omitted job reads actually changed.
+
+- **Check actual readers.** The proposed rule assumes `packages/parser/test/` files are read only by the parser's own tests. Confirm that with the import graph and with declared non-import readers — fixtures read at runtime, scripts that scan directories. [Change-Scoped Verification](./change-scoped-verification.mdx#separate-package-edges-from-file-readers) shows how.
+- **Keep a negative control.** c4 is one: a test edit plus a shared fixture must still select everything. A second useful control is a test helper imported by `apps/server/test/`; once that import exists, the "test-only" path must widen to `server-e2e`. If the proposed selector omits a job in a control case, the rule is wrong, however rare the case.
+- **Check historical failures.** List the failures the omitted job caught in the window. If `server-e2e` ever failed on a parser-test-only change, find out why before trusting the rule.
+
+## Step 5: Validate After Rollout
+
+Replay gives a prediction. After rollout, measure with the real workflow:
+
+- Job durations, retries and queue time for the jobs the rule omits, using the clocks defined in [CI Gate Optimization](./ci-gate-optimization.mdx#step-1-define-the-clocks-up-front).
+- The **longest parallel job**. Omitting a job that was not on the critical path saves runner minutes and leaves wait time unchanged.
+- Failures found later by a full run that the narrowed selection missed.
+
+Keep the old rule restorable — a config flag, a revert-ready commit, or a manual "full run" input — and name the condition that triggers it, such as one escaped failure attributable to the rule.
+
+## What Replay Cannot Tell You
+
+- **Saved time or money.** Those depend on durations, parallelism and runner rates that only a real run shows.
+- **Readers the graph does not know about.** A current graph misses past readers; any graph misses undeclared runtime reads.
+- **Behaviour on unknown inputs.** Unknown bases and failed diffs are recorded as full selections here, which is the safe answer, not evidence that the rule would have been fine.
+
+## Where to Go Next
+
+- [Change-Scoped Verification](./change-scoped-verification.mdx) — the input model a selector must respect, package boundaries and smoke selection policy
+- [CI Gate Optimization](./ci-gate-optimization.mdx) — measuring the rollout with the right clock and enough samples
+- [AI-Assisted Suite Audit](./ai-suite-audit.mdx) — where a replay fits in a whole-suite cost review

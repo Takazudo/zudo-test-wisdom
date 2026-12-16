@@ -1,0 +1,273 @@
+---
+title: 重複テストの発見
+description: テストを実行せずに重複テストの候補を大規模に見つけ、何かを退役・統合する前に、各候補をフック・入力・アサーションに照らして証明する。
+sidebar_position: 12
+---
+
+## 監査が重複を取り違える2つの方向
+
+重複の監査は正反対の2方向に失敗します。タイトルが違う、整形が違う、片方にだけコメントがある、という理由で同一のテストを **見逃す**。2つのテストが似て見えても異なる振る舞いを守っているのに、重複を **でっち上げる**。リテラルが違う、フックが違う、環境が違う、といった場合です。
+
+このページは判断の手前、候補を見つけて確かめるステップを扱います。テストを維持・統合・退役のどれにするかは[テストのライフサイクル](./test-lifecycle.mdx)で決め、統合そのものは[スイート全体の予算](./aggregate-suite-budget.mdx#アサーションマトリクスのゲート：マトリクスが先、削除は後)のアサーションマトリクスに従い、アサーションの弱化・削除は引き続き[ルール8](./required-behavior.mdx#4つの実行ルール-ルール8-—-ゲートを不正操作しない)の対象です。
+
+## ステップ1：テストのソースを実行せずに構文解析する
+
+テストファイルを構文木として読みます。パーサーは何も実行せずにコードとコメント・レイアウトを区別できるので、走査はどのブランチでも安全で、大きなスイートでも高速です。
+
+以下のスクリプトは、範囲を限った直接の宣言だけを認識します。素の名前で呼ばれる `describe`、`test`、`it` と4つのライフサイクルフックです。各テストについて、ソース上の位置、外側のスイートのタイトル、外側の `describe` で宣言されたフック、本体の文字列リテラル、コールバック本体の正規形を記録します。TypeScript 5.x のコンパイラAPI（`npm i -D typescript@5`）が必要です。
+
+```js
+// find-duplicate-tests.mjs -- report duplicate-test CANDIDATES; never edits a file.
+// Usage: node find-duplicate-tests.mjs <test files...>   (needs typescript 5.x)
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const TEST_CALLS = new Set(["test", "it"]);
+const SUITE_CALLS = new Set(["describe"]);
+const HOOK_CALLS = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
+
+const calleeName = (call) => (ts.isIdentifier(call.expression) ? call.expression.text : null);
+const titleOf = (call) => {
+  const arg = call.arguments[0];
+  return arg && ts.isStringLiteralLike(arg) ? arg.text : null;
+};
+
+const tests = [];
+for (const file of process.argv.slice(2)) {
+  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  // Serialize the syntax tree: comments, layout and trailing commas are trivia and vanish,
+  // while literal text ("-   item", regexes, template chunks) is kept exactly as written.
+  const print = (node) => {
+    const kids = [];
+    ts.forEachChild(node, (c) => {
+      kids.push(print(c));
+    });
+    let leaf = "";
+    if (ts.isLiteralKind(node.kind) || ts.isIdentifier(node)) leaf = node.getText(source);
+    if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) leaf = ts.tokenToString(node.operator);
+    return `${ts.SyntaxKind[node.kind]}${leaf && ` ${leaf}`}(${kids.join(",")})`;
+  };
+  const visit = (node, suites, hooks) => {
+    if (ts.isCallExpression(node)) {
+      const name = calleeName(node);
+      const callback = node.arguments[1];
+      const isFn = callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback));
+      if (name && SUITE_CALLS.has(name) && isFn) {
+        const own = callback.body.statements
+          .filter((s) => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression))
+          .filter((s) => HOOK_CALLS.has(calleeName(s.expression)))
+          .map((s) => print(s));
+        ts.forEachChild(callback.body, (c) => visit(c, [...suites, titleOf(node)], [...hooks, ...own]));
+        return;
+      }
+      if (name && TEST_CALLS.has(name) && isFn) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+        const literals = new Set();
+        const collect = (n) => {
+          if (ts.isStringLiteralLike(n)) literals.add(n.text);
+          ts.forEachChild(n, collect);
+        };
+        collect(callback.body);
+        tests.push({
+          where: `${file}:${line + 1}`,
+          name: [...suites, titleOf(node)].join(" > "),
+          body: print(callback.body),
+          context: hooks.join("\n"),
+          literals,
+        });
+        return;
+      }
+    }
+    ts.forEachChild(node, (c) => visit(c, suites, hooks));
+  };
+  visit(source, [], []);
+}
+
+const byBody = Map.groupBy(tests, (t) => t.body);
+const exact = new Set();
+for (const group of byBody.values()) {
+  if (group.length < 2) continue;
+  const sameContext = new Set(group.map((t) => t.context)).size === 1;
+  console.log(sameContext ? "EXACT (same body, same hooks)" : "SAME BODY, DIFFERENT HOOKS -- keep pending review");
+  for (const t of group) console.log(`  ${t.where}  ${t.name}`);
+  if (sameContext) group.forEach((t) => exact.add(t));
+}
+for (const small of tests) {
+  for (const big of tests) {
+    if (small === big || exact.has(small) || exact.has(big) || small.literals.size >= big.literals.size) continue;
+    if ([...small.literals].every((l) => big.literals.has(l))) {
+      console.log("OVERLAP (inputs and expected values contained) -- prove by assertion mapping");
+      console.log(`  ${small.where}  ${small.name}\n  ${big.where}  ${big.name}`);
+    }
+  }
+}
+console.log(`${tests.length} tests scanned; candidates only, no file changed`);
+```
+
+意図的に無視するもの：エイリアス（`const t = test`）、`test.each`・`test.only`・`describe.skip` のようなメンバー呼び出し、パラメータ化された行、ループで生成されるテスト、ヘルパー関数の中で定義されるテスト。これらは一切報告されないので、「候補なし」は「認識できる宣言の中に候補がない」という意味であって、「重複がない」という意味ではありません。
+
+## ステップ2：パーサーが整形だと言う箇所だけ整形を無視する
+
+手軽な近道は、生のソーステキストを正規化することです。空白の連なりをすべて1つの空白に潰して比較する。これはパーサーのスイートが依存しているまさにそのテストを壊します。文字列・テンプレート・正規表現の中の空白は **データ** だからです。
+
+```ts
+test("one space after the marker", () => {
+  expect(parse("- item\n").items[0].text).toBe("item");
+});
+
+test("three spaces after the marker", () => {
+  expect(parse("-   item\n").items[0].text).toBe("item");
+});
+```
+
+空白を潰すと、どちらの本体も `=> { expect(parse("- item\n").items[0].text).toBe("item"); });` になり、重複として報告されます。実際は重複ではありません。2つ目のテストは、マーカーの後の余分な空白をパーサーが許容することを証明しており、多くのリスト文法では別の規則です。同じ失敗はインデントのフィクスチャ、Markdownの表、スナップショットの文字列にも起こります。
+
+スクリプトは構文木をシリアライズすることでこれを避けます。レイアウト、コメント、末尾のカンマはパーサーが捨てるトリビアであり、リテラルはソースのテキストをバイト単位で保つ葉ノードです。
+
+## ステップ3：同一の本体を取り巻く文脈を確かめる
+
+同一のコールバックは同一のテストではありません。2つの本体を1つとして扱う前に、その周囲を調べます。
+
+- **外側のフック。** ある `describe` の `beforeEach` が、もう片方には見えないオプション設定、データのシード、時計のモックを行っているかもしれません。
+- **importしたヘルパー。** 同じヘルパー名が、ファイルによって別のモジュールからimportされていることがあります。
+- **パラメータの値。** ループ変数や `test.each` の行を読む本体は、行が同一である限りにおいてのみ同一です。
+- **実行環境。** runnerのproject、ブラウザ、`environment: "jsdom"` と `"node"` の違い、別の設定ファイルによって、同じファイルが異なる条件で動くことがあります。
+- **タイトルに依存する振る舞い。** スナップショットのキー、`-t` フィルタ、`@flaky` のようなタグの慣習、レポーターはタイトルをキーにします。名前の変更や統合は、それらが選ぶものを変えます。
+
+走査が定義をたどれなかった識別子のように、束縛を解決できない場合は、そのテストをレビュー待ちとして残します。解決できない参照は、統合する理由ではなく維持する理由です。
+
+## ステップ4：候補の種類を分ける
+
+| 種類 | 意味 | 行動する前に必要な証明 |
+| --- | --- | --- |
+| 完全な重複 | 正規化した本体・フック・環境が同じ | importとタイトル依存の振る舞いを確認し、片方を退役 |
+| 包含されるアサーション | より広いテストが、同じ前提条件で小さいテストのすべての性質を確認している | 小さいテストの各アサーションを、残るアサーションに対応づける |
+| セットアップの繰り返し | アサーションは異なり、準備だけが共通 | 重複ではない。削除ではなく共有フィクスチャの候補 |
+| 固有のケース | 入力・フック・環境が異なる | 別々に残す |
+
+包含関係では、対応づけが完了したように見えた後にも2つの罠が残ります。
+
+- **早期の失敗。** 広いテストが最初のアサーションで失敗すると、小さいテストの代わりとなったアサーションに到達する前に止まります。赤いテストであることに変わりはありませんが、どの性質が壊れたのかが隠れます。性質が互いに独立しているなら、`expect.soft` ですべてを報告させられます。
+- **条件付きのreturn。** `if (!fixture) return;` やskipの分岐を持つ広いテストは、対応づけたアサーションを実行しないまま通ることがあります。対応づけた各アサーションが、同じ前提条件のもとで無条件に実行されることを確認します。
+
+## 実例
+
+小さなパーサーのスイート `test/parser.test.ts` に、4組の候補があります。
+
+```ts
+import { beforeEach, describe, expect, test } from "vitest";
+import { parse, setOptions } from "../src/parse";
+import { headingDoc } from "./fixtures";
+
+describe("headings", () => {
+  test("collects headings in order", () => {
+    const doc = parse(headingDoc);
+    expect(doc.headings.map((h) => h.title)).toEqual(["Intro", "Setup", "Usage", "FAQ"]);
+  });
+
+  test("keeps the outline sequence", () => {
+    // regression: #212 reordered siblings
+    const doc = parse(headingDoc);
+    expect(doc.headings.map((h) => h.title)).toEqual([
+      "Intro",
+      "Setup",
+      "Usage",
+      "FAQ",
+    ]);
+  });
+});
+
+describe("markers", () => {
+  test("bare marker becomes an empty item", () => {
+    const bare = parse("-\n");
+    expect(bare.items).toHaveLength(1);
+    expect(bare.items[0].text).toBe("");
+  });
+
+  test("marker with and without text", () => {
+    const withText = parse("- a\n");
+    const bare = parse("-\n");
+    expect(withText.items[0].text).toBe("a");
+    expect(bare.items).toHaveLength(1);
+    expect(bare.items[0].text).toBe("");
+  });
+});
+
+describe("list markers", () => {
+  test("one space after the marker", () => {
+    expect(parse("- item\n").items[0].text).toBe("item");
+  });
+
+  test("three spaces after the marker", () => {
+    expect(parse("-   item\n").items[0].text).toBe("item");
+  });
+});
+
+describe("tab width 2", () => {
+  beforeEach(() => setOptions({ tabWidth: 2 }));
+  test("tab after marker", () => {
+    expect(parse("-\titem\n").items[0].text).toBe("item");
+  });
+});
+
+describe("tab width 8", () => {
+  beforeEach(() => setOptions({ tabWidth: 8 }));
+  test("tab after marker", () => {
+    expect(parse("-\titem\n").items[0].text).toBe("item");
+  });
+});
+```
+
+`node find-duplicate-tests.mjs test/parser.test.ts` を実行すると次が出力されます。
+
+```text
+EXACT (same body, same hooks)
+  test/parser.test.ts:6  headings > collects headings in order
+  test/parser.test.ts:11  headings > keeps the outline sequence
+SAME BODY, DIFFERENT HOOKS -- keep pending review
+  test/parser.test.ts:51  tab width 2 > tab after marker
+  test/parser.test.ts:58  tab width 8 > tab after marker
+OVERLAP (inputs and expected values contained) -- prove by assertion mapping
+  test/parser.test.ts:24  markers > bare marker becomes an empty item
+  test/parser.test.ts:30  markers > marker with and without text
+8 tests scanned; candidates only, no file changed
+```
+
+リストマーカーの2つのテストは現れません。リテラルが異なるため、空白のコントロールは生き残ります。見出しの組は、タイトル・コメント・改行位置が違っていても見つかります。
+
+**既知の制限：** ファイルのトップレベルで宣言されたフックと、runnerで設定されたセットアップファイル（`setupFiles`、`globalSetup`）は記録されません。そのため、**別のファイル** にある2つの同一テストが、異なるセットアップで動いているにもかかわらず `EXACT` と報告されることがあります。ファイルをまたぐグループは手で確認してください。
+
+### 判断を記録する
+
+| 元の名前 | 入力 | 期待される結果 | 残す場所 | 判断 | 失うシグナル |
+| --- | --- | --- | --- | --- | --- |
+| headings > keeps the outline sequence | `headingDoc` | タイトルが `Intro, Setup, Usage, FAQ` の順 | headings > collects headings in order（`parser.test.ts:6`） | 退役。「regression: #212 sibling order」を残るテストのコメントに移す | なし |
+| markers > bare marker becomes an empty item | `"-\n"` | 項目1つ、テキスト `""` | markers > marker with and without text（`parser.test.ts:30`）のアサーション2と3 | 両方のアサーションを対応づけた後に退役 | なし。ただし失敗はより広いタイトルの下に報告される |
+| list markers > three spaces after the marker | `"-   item\n"` | テキスト `item` | それ自体 | 別々に残す | — |
+| tab width 8 > tab after marker | `tabWidth: 8` での `"-\titem\n"` | テキスト `item` | それ自体 | 別々に残す。結果がタブ幅に依存しないことを証明している | — |
+
+退役した見出しのテストは、コメントにリグレッションの意図を持っていました。重複のタイトルやコメントは、それが追加された理由の唯一の記録であることがよくあります。コピーと一緒に消さず、その意図を残る側に移します。
+
+## ステップ5：残したアサーションが今も失敗を検知することを証明する
+
+影響を受けたテストだけを実行し、次にわざと振る舞いを壊して、残った側が失敗することを確かめます。
+
+```bash
+# Focused rerun of the suites that lost or absorbed a test.
+npx vitest run test/parser.test.ts -t "headings|markers"
+```
+
+次に、テスト対象のコードに意図的な誤りを入れます。たとえば最後の見出しを落とす、裸のマーカーに `""` ではなく `" "` を返す、といった誤りです。同じコマンドを再実行すると、残した `collects headings in order` と `marker with and without text` は失敗しなければなりません。終わったら誤りを元に戻します。誤りを入れても残った側がグリーンのままなら、対応づけが間違っています。退役したテストを戻してください。
+
+これは狙いを絞ったfault injectionであって、ミューテーションテストのキャンペーンではありません。退役したテスト1つにつき意図的な誤り1つで、証拠が消えたのではなく移ったことを示すにはたいてい十分です。
+
+## 保守の節約は実行時間の節約ではない
+
+ユニットテストを2つ退役させれば、それらを読み・更新し・レビューする手間が省けます。しかしスイートの時間はほとんど測れるほど変わりません。パーサーのテストはミリ秒で終わり、スイートのコストはたいていセットアップ・収集・最も遅いワーカーにあります。2つは分けて報告します。CIが速くなったという主張には[CIゲートの最適化](../ci-operations/ci-gate-optimization.mdx)に沿った前後の計測が必要で、件数ではなくテストのアイデンティティを比較しなければなりません。
+
+## 次に読むページ
+
+- [テストのライフサイクル](./test-lifecycle.mdx) — この発見が材料になる判断：維持・統合・退役
+- [スイート全体の予算](./aggregate-suite-budget.mdx) — 統合の仕組みとアサーションマトリクス
+- [テスト時の必須行動](./required-behavior.mdx#4つの実行ルール-ルール8-—-ゲートを不正操作しない) — アサーションの弱化・削除に関するルール8のレビュー要件
+- [AIによるテストスイートの精査](../ci-operations/ai-suite-audit.mdx) — 重複の発見がスイート全体のコスト見直しに収まる位置
