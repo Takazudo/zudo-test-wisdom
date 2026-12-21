@@ -16,6 +16,8 @@ sidebar_position: 6
 | Blacksmith オンデマンド（2 vCPU） | `$0.004` | 重いビルドやテストで、処理速度、キャッシュ、利用できるツールの効果を実測で確認できた場合。 |
 | GitHub `ubuntu-latest`（2コア） | `$0.006` | GitHub標準のVMイメージやプリインストール済みのツールとの互換性が必要な場合。 |
 
+GitHubは `ubuntu-slim` などの1コアランナーに[ジョブの実行時間の上限を15分](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#usage-limits)と定めており、上限に達するとジョブを強制終了して失敗扱いにします。
+
 **課金時間が同じなら料金の比は1:2:3です。** GitHubもBlacksmithも実行したジョブごとに1分単位で切り上げ、最低1分が課金対象になります。たとえばslimで変更検出を10秒ずつ3ジョブに分けると、無料枠適用前で `$0.006` です。30秒の1ジョブなら `$0.002` です。合計実行時間はどちらも30秒です。プロバイダーごとに[短いジョブの課金方法](https://www.blacksmith.sh/blog/runner-pricing-models-for-bursty-ci)を調べ、経過時間と課金対象の使用量を分けて確認します。
 
 公開リポジトリでは標準のGitHubホスト型ランナーが無料なので、移行すると費用が増える場合があります。GitHubのプランに含まれる利用枠と[Blacksmithの月間無料枠](https://docs.blacksmith.sh/blacksmith-runners/overview)は別々です。Blacksmithは組織ごとに毎月x64 2 vCPU換算で3,000分まで無料です。Linux x64の4 vCPUでは1分あたり2分を消費します。実際の請求額を見積もるときは再試行、割引、各社の残り枠を反映します。
