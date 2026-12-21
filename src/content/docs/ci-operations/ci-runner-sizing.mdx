@@ -8,11 +8,19 @@ sidebar_position: 6
 
 Start with the smallest runner that meets the job's trust, platform and memory requirements. A short issue-labeling script and a browser suite have different constraints even when both say `ubuntu-latest`.
 
-Prices checked on 2026-12-21 against [GitHub billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) and [Blacksmith pricing](https://www.blacksmith.sh/pricing). These are Linux x64 list rates before allowances.
+Linux x64 rates for private repositories, before allowances, checked 2026-12-21 against [GitHub pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing), [GitHub runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) and [Blacksmith pricing](https://www.blacksmith.sh/pricing).
 
-- **Public repositories.** Standard GitHub-hosted runners are free. Moving to Blacksmith can add a bill once the organization exhausts its allowance. Decide how much a measured reduction in PR wait is worth. GitHub larger runners also incur charges.
-- **Private repositories.** Check remaining included compute on each plan. GitHub lists $0.006/min for two cores and $0.002/min for [`ubuntu-slim`](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), a single-core unprivileged container with fewer tools. Blacksmith lists $0.004/min for two vCPUs. At equal billable duration, moving from slim doubles the list cost. A faster install alone may leave the same number of billed minutes.
-- **Blacksmith allowance.** The [runner overview](https://docs.blacksmith.sh/blacksmith-runners/overview) specifies 3,000 x64 two-vCPU equivalents per organization per month. Ten minutes on Linux x64 with four vCPUs consumes 20 equivalents. Sum across parallel jobs and retries, then apply remaining credits and provider rounding. For example, five billable minutes on four vCPUs and ten on two use the same allowance.
+| Runner | USD/min | When to use it |
+|---|---|---|
+| GitHub `ubuntu-slim` (1 core) | $0.002 | Detect changed files, aggregate results or update labels in a minimal, unprivileged container. |
+| Blacksmith on-demand (2 vCPU) | $0.004 | Run heavier builds or tests when measurements show that faster execution, caching or available tools help. |
+| GitHub `ubuntu-latest` (2 cores) | $0.006 | Keep compatibility with the standard GitHub VM image and its preinstalled tools. |
+
+**Equal billed time gives a 1:2:3 price ratio.** GitHub rounds each job up to whole minutes, with a one-minute minimum for a job that runs. For example, three 10-second detection jobs on slim cost $0.006 before allowances. A single 30-second job costs $0.002. Both use 30 seconds of execution. Compare [short-job billing rules](https://www.blacksmith.sh/blog/runner-pricing-models-for-bursty-ci) by provider and check billed usage separately from elapsed time.
+
+Standard GitHub-hosted runners are free for public repositories. Moving them can add cost. GitHub's included compute and [Blacksmith's monthly allowance](https://docs.blacksmith.sh/blacksmith-runners/overview) are separate. Blacksmith includes 3,000 x64 two-vCPU equivalents per organization. Linux x64 four-vCPU jobs consume two equivalents per minute. Account for retries, discounts and each remaining allowance when estimating the actual bill.
+
+Blacksmith on-demand **ARM** costs $0.0025/min for two vCPUs. Check that binaries, container images and test targets support arm64. [Flex scheduling](https://docs.blacksmith.sh/blacksmith-runners/flex-scheduling) discounts two-vCPU rates by 40% to $0.0024/min on x64 and $0.0015/min on ARM. Jobs can wait up to 24 hours to start. Reserve Flex for nonblocking batches and keep PR gates on demand.
 
 ## Verify a runner migration
 
