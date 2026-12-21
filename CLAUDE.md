@@ -2,7 +2,7 @@
 
 Takazudo's frontend testing strategy guide, built with zudo-doc (zfb stack, MDX, zudo-react, zudo-wind).
 
-Runtime: Node 26.13.1 or newer (`>=26.13.1`), matching CI (`26.15.0`) and `@types/node` 26.
+Runtime: Node 26.15.0 or newer (`>=26.15.0`), matching CI (`26.15.0`) and `@types/node` 26.
 
 ## Commands
 
