@@ -4,68 +4,35 @@ description: Provider choice by repo visibility, Blacksmith runner shapes and pr
 sidebar_position: 6
 ---
 
-## The Gap This Page Fills
+## Compare the same job on each provider
 
-The rest of this guide talks about "CI runners" as if they were a single, fixed thing. [Execution Tiers](../decision-guide/execution-tiers.mdx) assumes a PR gate runs "under 10 minutes"; the [Heavy Test Decision Rule](../decision-guide/heavy-test-decision.mdx) sends environment-incapable tests to "capable hardware"; [Scheduled Re-exam](./scheduled-re-exam.mdx) puts platform-bound specs on "hosted macOS." Every one of those pages quietly assumes a two-vCPU Linux runner exists, is cheap, and is the thing you reach for by default.
+Start with the smallest runner that meets the job's trust, platform and memory requirements. A short issue-labeling script and a browser suite have different constraints even when both say `ubuntu-latest`.
 
-None of them documents the layer underneath: **what runner shapes exist, how they are priced, and the decision rules for when a bigger or different runner actually helps.** That knowledge usually lives in a comment at the top of one project's workflow file and dies there — never written down where the next project can find it. This page is that missing layer, written against [Blacksmith](https://www.blacksmith.sh/), the runner provider these strategies are tuned for.
+Prices checked on 2026-12-21 against [GitHub billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) and [Blacksmith pricing](https://www.blacksmith.sh/pricing). These are Linux x64 list rates before allowances.
 
-<Note>
+- **Public repositories.** Standard GitHub-hosted runners are free. Moving to Blacksmith can add a bill once the organization exhausts its allowance. Decide how much a measured reduction in PR wait is worth. GitHub larger runners also incur charges.
+- **Private repositories.** Check remaining included compute on each plan. GitHub lists $0.006/min for two cores and $0.002/min for [`ubuntu-slim`](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), a single-core unprivileged container with fewer tools. Blacksmith lists $0.004/min for two vCPUs. At equal billable duration, moving from slim doubles the list cost. A faster install alone may leave the same number of billed minutes.
+- **Blacksmith allowance.** The [runner overview](https://docs.blacksmith.sh/blacksmith-runners/overview) specifies 3,000 x64 two-vCPU equivalents per organization per month. Ten minutes on Linux x64 with four vCPUs consumes 20 equivalents. Sum across parallel jobs and retries, then apply remaining credits and provider rounding. For example, five billable minutes on four vCPUs and ten on two use the same allowance.
 
-**Prices on this page were re-verified against the live Blacksmith pages on 2026-07-05** ([runner overview](https://docs.blacksmith.sh/blacksmith-runners/overview), [pricing](https://www.blacksmith.sh/pricing)). Pay-as-you-go rates move; treat every dollar figure as "as of 2026-07" and re-check the two source pages before you quote them in a budget.
+## Verify a runner migration
 
-</Note>
+1. Confirm that the approved Blacksmith GitHub App covers this repository. A neighboring repository's successful job cannot prove coverage. Check fork policy and isolation before accepting untrusted code. Keep fork jobs away from secrets, write tokens and private networks.
+2. Follow each caller into the reusable workflow that owns `runs-on`. Inspect matrices, variables and fallback expressions. A migrated build can still leave an auxiliary sync job on another provider. Check local actions, generator sources, template drift tests and actionlint's custom label list. Avoid changing downstream starters by accident.
+3. Read the setup log for the actual OS behind `ubuntu-latest`. Preserve a compatible image. For Ubuntu 24.04 x64 start with `blacksmith-2vcpu-ubuntu-2404`, or use `blacksmith-2vcpu-ubuntu-2204` for 22.04. The corresponding four-core labels are `blacksmith-4vcpu-ubuntu-2404` and `blacksmith-4vcpu-ubuntu-2204`. Require CPU or memory evidence to size up. The `-arm` suffix selects arm64. Verify native binaries before switching architecture.
+4. Keep native macOS and Windows tests, private infrastructure and deliberate provider comparisons intact. For [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) on GitHub Actions, keep the authorized publish job on a GitHub-hosted runner. Preserve OIDC, provenance and environment restrictions. Never substitute a persistent token. See [Publishing Pipeline](./publishing-pipeline.mdx).
+5. Preserve check names, permissions and artifact contracts. Run actionlint and contract tests. In a PR-only workflow, a group such as `quality-pr-${{ github.event.pull_request.number }}` with `cancel-in-progress: true` supersedes stale checks. Give each workflow a distinct prefix. Keep branch, deployment and release runs independent. See [Environment-Tiered Testing](./environment-tiered-testing.mdx).
 
-## Provider Choice Comes Before Sizing
+For a run on the current PR head, set `RUN_ID` and compare the first result with the PR SHA. Inspect every matrix leg and attempt.
 
-Every rule below assumes you are paying for CI minutes. Whether that assumption holds at all is decided by a question that comes before any label or sizing table: **is the repository public or private?**
-
-- **Public repository → standard GitHub-hosted runners, full stop.** The biggest reason is the only one you need: they are free. GitHub's billing policy states it directly — "GitHub Actions usage is free for self-hosted runners and for public repositories that use standard GitHub-hosted runners" (verified 2026-07-05). No per-minute discount competes with a bill of zero, so for a public repo the provider question ends here. One caveat, and it previews this page's default stance: **larger runners are always charged, even on public repositories** — the moment a public repo's job leaves the standard shape, its bill starts existing.
-- **Private repository → Blacksmith, and cost is the #1 reason.** A private repo draws down the plan's included minutes and then pays GitHub's list rate for every minute after. At agent-driven PR volume the included quota is gone within days, so the number that matters is the *marginal* minute — and Blacksmith's roughly half-price Linux minutes on faster machines win that comparison outright. That is why this guide's private-repo CI runs on Blacksmith, and why the rest of this page is written against it.
-
-Visibility first, provider second, sizing last. The sections below only matter once this question has put you on a metered runner.
-
-## Blacksmith in One Minute
-
-Blacksmith runners are a drop-in replacement for GitHub-hosted runners: you change `runs-on` and nothing else. The value proposition is faster machines at a lower per-minute price, billed pay-as-you-go instead of GitHub's included-minutes model.
-
-### Runner labels
-
-The label encodes the shape directly, so sizing a job is a one-token edit:
-
-```yaml
-jobs:
-  test:
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+```bash
+gh api "repos/{owner}/{repo}/actions/runs/$RUN_ID" --jq .head_sha
+gh api --paginate "repos/{owner}/{repo}/actions/runs/$RUN_ID/jobs?filter=all&per_page=100" \
+  --jq '.jobs[] | [.name,.run_attempt,.labels,.runner_name,.conclusion,.created_at,.started_at,.completed_at] | @json'
 ```
 
-| Axis | Values |
-|---|---|
-| vCPU | `2vcpu`, `4vcpu`, `8vcpu`, `16vcpu`, `32vcpu` |
-| OS image | `ubuntu-2204` (safe default), `ubuntu-2404` |
-| Architecture | x64 (default), `-arm` suffix for arm64 |
+Labels show the request. Match the assigned runner name and setup logs to the provider, then check the conclusion. A successful fallback can mask a routing error. A queued or skipped job proves no execution. Document deploy-only gaps until an authorized run occurs.
 
-So `blacksmith-8vcpu-ubuntu-2404-arm` is an eight-vCPU arm64 runner on Ubuntu 24.04. Prefer `ubuntu-2204` as the default image — it is the closest match to GitHub's long-standing `ubuntu-latest` behavior, so migrating a workflow rarely trips over a toolchain-version difference. Move to `ubuntu-2404` deliberately, when a job actually needs the newer base.
-
-### Pricing and the free tier
-
-- **3,000 free minutes per month**, denominated in x64 two-vCPU-equivalent minutes. Bigger, arm, Windows, and macOS shapes draw down that same budget at their own multipliers (an arm two-vCPU minute costs less than an x64 one; a Windows minute costs more; macOS costs much more — see below).
-- **~$0.004/min for a two-vCPU x64 runner** — roughly half GitHub-hosted's $0.008/min list rate for a standard two-core Linux runner. Blacksmith's own pricing page frames the combined per-minute-plus-speed advantage as roughly a two-thirds total cost saving, because its machines also run the same job faster.
-- **Price scales approximately linearly with vCPU count.** The pricing page publishes the exact figure for the two-vCPU base; from there a four-vCPU runner bills at roughly twice the two-vCPU rate (~$0.008/min), an eight-vCPU at roughly four times (~$0.016/min), and so on. This linearity is the load-bearing fact behind **Rule 1** below — hold onto it.
-
-### Transparent dependency caching — and when to skip it
-
-Blacksmith co-locates a cache that the standard cache actions (`actions/cache` and the popular ecosystem wrappers) hit transparently at high throughput. You do not configure anything special to benefit.
-
-The counterintuitive part is that you often should not add explicit caching at all:
-
-<Warning>
-
-**At Blacksmith's install speeds, adding `actions/cache` save/restore steps is frequently a net loss.** On a two-vCPU x64 runner, `pnpm install --frozen-lockfile` has been observed completing in about **2 seconds** with no cache steps in the workflow. A save/restore round-trip — key hashing, tarball upload, tarball download, extraction — routinely costs more wall-clock and more YAML surface than the install it was meant to skip.
-
-This contradicts the reflex every CI engineer carries in from slower runners, where "cache your dependencies" is unconditional advice. Here it is conditional: **measure the uncached install first.** If it is already a couple of seconds, the cache is pure overhead. Reach for explicit caching only for genuinely expensive artifacts — a compiled Rust target dir, a Playwright browser download — not for a fast package install.
-
-</Warning>
+Compare matched runs with equal coverage. Creation to start estimates waiting and may include dependencies. Start to completion measures execution. Separate cache restore and save from installation and compare cold and warm runs before changing cache policy. Use the provider's billing records to validate estimates.
 
 ## macOS (Apple Silicon) Runners
 
@@ -262,7 +229,7 @@ The full experiment protocol these measurements feed — which clock is the targ
 
 | Symptom | Wrong instinct | Right lever |
 |---|---|---|
-| Picking where CI runs at all | One provider fits every repo | Public → free standard GitHub-hosted; private → Blacksmith on marginal-minute cost (provider choice comes first) |
+| Choosing a provider | Assume a fixed discount | Compare included compute, equivalent work and measured latency |
 | Public repo's standard runners feel slow | Move to a paid provider or a larger runner | Stay on the free standard shape unless you are deliberately buying speed — larger runners are charged even on public repos |
 | PR gate feels slow, work parallelizes | Leave it; cores cost money | Size **up** for latency (Rule 1) — cost is ~flat while effective concurrency scales with cores (check for a pinned `workers` first), and only with a named reason (the default is the smallest shape) |
 | vitest/jsdom heap OOM | Bump 2→4vCPU for more RAM | `vitest --shard` (Rule 2) — size does not fix it |
@@ -276,9 +243,6 @@ The through-line: **a runner label is a two-token edit, but choosing it well mea
 
 ## References
 
-- [About billing for GitHub Actions](https://docs.github.com/en/billing/managing-billing-for-your-products/managing-billing-for-github-actions/about-billing-for-github-actions) — the free-for-public-repos policy on standard runners, and the larger-runners-are-always-charged caveat (verified 2026-07-05).
-- [Blacksmith runner overview](https://docs.blacksmith.sh/blacksmith-runners/overview) — the full label matrix, OS images, and free-tier / consumption-multiplier details (verified 2026-07-05).
-- [Blacksmith pricing](https://www.blacksmith.sh/pricing) — per-minute rates by shape (verified 2026-07-05).
 - [Execution Tiers](../decision-guide/execution-tiers.mdx) — the T0–T4 model these sizing rules serve.
 - [Heavy Test Decision Rule](../decision-guide/heavy-test-decision.mdx) — how environment- and platform-incapable tests reach the scheduled macOS tier.
 - [Scheduled Re-exam and Night Exam](./scheduled-re-exam.mdx) — how the scheduled (T3) macOS job is actually built.
