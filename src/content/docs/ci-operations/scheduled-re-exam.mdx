@@ -765,12 +765,11 @@ Define it as a **project-scope agent skill**: a slash-command-style entry point 
 The skill's pipeline:
 
 1. **Preflight** -- refuse to start unless the tree is clean, the branch is `main`, and it is up to date with the remote
-2. **Keep-awake wrapper** -- run under `caffeinate -i` so the machine does not sleep mid-suite
-3. **Run the platform-gated heavy lanes** -- the same tags the CI exam runs
-4. **Agent triage** -- cluster the failures, then separate known environment-noise signatures from real regressions
-5. **Deduped issues per failure cluster** -- one issue per cluster, not one per spec and not one per run
-6. **`--fix` mode** -- pick up to N of the filed issues and fix them in-session, fixes ready for morning review
-7. **Morning summary** -- one message: what ran, what failed, what was noise, what was filed, what was fixed
+2. **Run the platform-gated heavy lanes** -- the same tags the CI exam runs
+3. **Agent triage** -- cluster the failures, then separate known environment-noise signatures from real regressions
+4. **Deduped issues per failure cluster** -- one issue per cluster, not one per spec and not one per run
+5. **`--fix` mode** -- pick up to N of the filed issues and fix them in-session, fixes ready for morning review
+6. **Morning summary** -- one message: what ran, what failed, what was noise, what was filed, what was fixed
 
 The first two steps are plain shell:
 
@@ -780,8 +779,8 @@ git status --porcelain | grep -q . && { echo "dirty tree"; exit 1; }
 [ "$(git branch --show-current)" = "main" ] || { echo "not on main"; exit 1; }
 git pull --ff-only
 
-# Keep the machine awake for the whole run (macOS)
-caffeinate -i pnpm test:e2e --grep "@gpu|@interactive|@macos-only"
+# Run the platform-gated heavy lanes
+pnpm test:e2e --grep "@gpu|@interactive|@macos-only"
 ```
 
 The triage step is the reason this is an agent skill and not a cron script. On the gold-standard machine a red is *probably* real, but every long-lived heavy suite accumulates known noise signatures: a first-run font-cache warning, a timing-sensitive first frame after cold boot. The agent clusters the failures, matches them against the noise signatures recorded in the project's agent instructions, and files issues only for the remainder. That judgment call -- "these three reds are one regression, that fourth red is Tuesday's known noise" -- is exactly what a plain CI job cannot do.
