@@ -1,54 +1,31 @@
 ---
 title: Introduction
-description: "Takazudo's personal frontend testing strategy guide for AI-assisted development"
+description: What this guide is for, what it leaves out on purpose, and where to start.
 sidebar_position: 1
 ---
 
-Personal dev notes by [Takazudo](https://x.com/Takazudo). Not official testing documentation.
-Written for personal reference and AI-assisted coding.
+Personal notes by [Takazudo](https://x.com/Takazudo) on testing web projects together with AI coding agents. This is not the official documentation of any tool.
 
-This site covers **frontend testing strategy** for AI-assisted development. The focus is on choosing the right testing approach when working with AI coding agents -- knowing when a unit test is sufficient, when you need browser-level verification, and how to avoid the common trap of false confidence from passing tests that do not actually verify what matters.
+## The Problem It Is About
 
-## What This Covers
+An agent fixes a bug, runs a test, sees green and reports success. The user looks at the screen and the bug is still there. The test was not wrong, it could not see the problem: a unit test knows nothing about CSS, and a spec that checks for an element does not notice that it is covered by another one.
 
-These are the core topics documented here, all based on patterns extracted from real production projects:
+So the first question is always what a check **can see**. The [six levels](../testing-levels/levels-overview.mdx) answer it, from unit tests to an AI that looks at a screenshot as a last resort. The second question is where and when the check runs, and the [execution tiers](../decision-guide/execution-tiers.mdx) answer that one.
 
-- **Testing Levels** -- The 6-level escalation ladder from unit tests to AI-based visual verification, each with increasing coverage and decreasing blind spots
-- **Decision Guide** -- Which testing level to use based on what changed, where and when a test should run (execution tiers), common failure patterns when the wrong level is chosen, required behaviors for AI agents, and an archetype playbook for picking a starting test suite by repo type
-- **Tool Patterns** -- Pages organized around a specific tool or implementation technique, not a project shape: Vitest, Playwright, visual regression, browser-in-container verification, and cargo-nextest
-- **Project Recipes** -- Pages organized around a repo or project shape, not a single tool: backend, Tauri, remark/rehype plugins, built-site integrity, and dependency replacement
-- **CI Operations** -- Running suites across CI, deploys, and releases: environment-tiered testing, smoke tests, scheduled re-exam, branch strategy, publishing, runner sizing, CI-skip markers and merge hygiene, and gate optimization
-- **Test Integrity** -- Ways tests deceive -- flakes, false greens, self-agreement, fixture traps -- and the discipline that prevents them
-- **Tools Reference** -- Quick lookup of tools and commands for each testing level
+## What Is in It
 
-<Note>
+Agents know how to write a unit test or a Playwright spec, so this guide does not explain that. It holds what they cannot know or often get wrong:
 
-This guide is primarily **frontend-focused**, because the author's strength is in frontend development. Backend testing is covered as a supplementary topic -- specifically the patterns that emerge when frontend and backend are properly separated and each can be tested independently.
+- **house rules** of Takazudo's projects: levels, tiers, tags, quarantine, who owns a red check
+- **behavior of tools** that surprises, checked against the current version
+- **ways to be deceived** by a green check
 
-</Note>
+A page that has become obvious is removed. The old address leads to the page that took over what was left of it.
 
-## The Core Insight
+## Where to Start
 
-The single most important concept in AI-assisted testing is **test level escalation**. When an AI agent fixes a bug and declares it resolved, the fix is only as reliable as the testing method used to verify it. A unit test can confirm logic is correct, but it cannot confirm that the user actually sees the result on screen. The gap between "logically correct" and "visually correct" is the most common source of false confidence.
-
-Testing should escalate, not repeat. When a lower-level test passes but the problem persists, move to the next level:
-
-1. **[Level 1](../testing-levels/level-1-unit-tests.mdx)** -- Unit/Logic Tests (vitest, jest)
-2. **[Level 2](../testing-levels/level-2-dom-tests.mdx)** -- DOM-based Component Tests (jsdom, Testing Library)
-3. **[Level 3](../testing-levels/level-3-build-output.mdx)** -- Build Output Verification (read built files)
-4. **[Level 4](../testing-levels/level-4-e2e-browser.mdx)** -- E2E Browser Tests (Playwright, headless browser)
-5. **[Level 5](../testing-levels/level-5-visual-verification.mdx)** -- Deterministic + Visual Verification (verify-ui + headless browser)
-6. **[Level 6](../testing-levels/level-6-ai-based-verification.mdx)** -- AI-Based Visual Verification
-
-Level 6 is not the natural top rung of a ladder you climb by default -- it is a final-resort escape hatch for the rare case where neither Level 4 nor Level 5 can reach the assertion (canvas-driven editors, free-form drawing, multi-layer compositing). It is non-deterministic and never belongs in a CI gate.
-
-### A Second Axis: Level vs. Tier
-
-The levels above answer **what a test can see**. A separate question is **where and when it runs** -- the *execution tier* (inner loop, PR CI, a nightly schedule, a local heavy lane). A pixel-level Level 5 spec can run on every PR, or only on a schedule if it needs a real GPU; a plain Level 1 unit test almost always lives in the inner loop and the PR gate. "Too heavy for PR CI" is a tier question, not a reason to drop to a lower level. See [Execution Tiers](../decision-guide/execution-tiers.mdx) for the full breakdown.
-
-## How to Use This Guide
-
-1. Start with the [Decision Guide](../decision-guide/index.mdx) to determine which testing level fits your current task
-2. Read the [Testing Levels](../testing-levels/index.mdx) section for detailed coverage of each level
-3. Reference the pattern categories -- [Tool Patterns](../tool-patterns/index.mdx), [Project Recipes](../project-recipes/index.mdx), [CI Operations](../ci-operations/index.mdx), and [Test Integrity](../test-integrity/index.mdx) -- for production-tested configurations
-4. Keep the [Tools Reference](../tools-reference/index.mdx) open for quick lookup
+- **You changed something and want to verify it**: [Quick Decision](../decision-guide/quick-decision.mdx)
+- **You write rules for an agent**: [Required Testing Behavior](../decision-guide/required-behavior.mdx)
+- **A test fails now and then**: [Flake Causes and Deflaking](../test-integrity/deflaking-recipe.mdx)
+- **The gate is too slow**: [Aggregate Suite Budget](../decision-guide/aggregate-suite-budget.mdx) and [Making a CI Gate Faster](../ci-operations/ci-gate-optimization.mdx)
+- **You use Claude Code**: the [test-wisdom skill](./test-wisdom-skill.mdx) looks things up here while you work

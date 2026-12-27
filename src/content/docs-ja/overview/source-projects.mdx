@@ -1,32 +1,22 @@
 ---
 title: ソースプロジェクト
-description: ここでのテストパターンを抽出した本番プロジェクト -- それぞれがどんなプロジェクトで、何のパターンをもたらしたのか、そしてなぜテストのアプローチはデプロイ先に合わせなければならないのか。
+description: このガイドのパターンの元になったプロジェクトと、それぞれに必要なテストの種類。
 sidebar_position: 2
 ---
 
-## 本番環境で検証済みのアプローチ
+このガイドのパターンと数字は、次のプロジェクトから来ています。大事なのは学びの内容で、どこで起きたかではないので、各ページには名前を出していません。
 
-このガイドのパターンは、理論的なベストプラクティスではなく、実際の本番プロジェクトから得られたものです。各パターンは出荷されたソフトウェアで使用され、実際のバグや障害を通じて洗練されています。
-
-パターンは4つのカテゴリに整理されています：ツールや実装技法に固有のものは[ツールパターン](../tool-patterns/index.mdx)、リポジトリの形に規定されるものは[プロジェクトレシピ](../project-recipes/index.mdx)、CI・デプロイ・リリースをまたいでスイートを走らせるものは[CI運用](../ci-operations/index.mdx)、テストが偽る様々な形とそれを防ぐ規律は[テスト完全性](../test-integrity/index.mdx)です。
-
-## プロジェクト一覧
-
-この表は、ガイド全体で繰り返し登場するプロジェクトのコードネームを引くためのリファレンスです -- それが何であるか、ソースが公開されているか、そしてどんなパターンをもたらしたか。各ページはプロジェクトに言及するとき、初出で一行の説明を添えます。より詳しい説明はこの表にあります。
-
-| プロジェクト | 何であるか | 主要なテストパターン |
+| プロジェクト | 何であるか | 必要なもの |
 |------------|-----------|-------------------|
-| **zudo-text** | Tauriデスクトップテキストエディタ。非公開のモノレポ。 | ワークスペースパッケージ横断のVitestユニット、Rust `cargo test` コアクレート、デュアルブラウザPlaywright（Chromium CI / WebKitローカル）、モックバックエンドアダプター + コンソールエラーモニタリング、ステートフルなインメモリフェイクサービス、ウォーキングスケルトンe2e、MCP契約テスト（インメモリSDKクライアント、インベントリロック）、階層化e2eタグ |
-| **[Takazudo Modular](https://takazudomodular.com/)** (`zzmod`) | Takazudo自身のハードウェアWebショップ / 商品カタログサイト（zfb + Preactアイランド）。ソースは非公開。上記リンク先で公開中。 | Vitestユニット（jsdom、Testing Library/Preact、MSW）、本番ビルドPlaywright、タグベースの@smoke/@heavyレーン、CI画像インターセプト、ローカルb4push経由のCIオフ重量E2E |
-| **pgen** | Cloudflare Workersバックエンドを持つGPUパターンジェネレーター。非公開（`zudolab/zudo-pattern-gen`）。 | 決定論的PNGレンダリング、Miniflare + D1/R2ワーカーインテグレーション、タグ階層化Playwright e2e、GPUビジュアルリグレッション（SSIMドリフト、GLSLパリティ）、MCP契約テスト（インメモリSDKクライアント、インベントリロック） |
-| **[mdx-formatter](https://github.com/Takazudo/mdx-formatter)** | Markdown/MDXフォーマッター -- Rust（napi）エンジン上のNode CLI + npmライブラリ。 | VitestによるRustエンジンのコントラクトテスト、冪等性不変条件、コミット済みベースラインに対するスナップショットリグレッション、execFileによるCLIインテグレーション |
-| **[zfb](https://github.com/Takazudo/zudo-front-builder)** | Rustベースのフロントエンドビルドオーケストレーター / 静的サイトジェネレーター。このサイトが走るビルドツール。 | Rustワークスペース `cargo test`（主要）、バインディング形状スタブ、生成コードの動的インポート、信頼できる唯一の情報源ガード、happy-domルーターの癖、NodeフリーなDockerスモークE2E |
-| **[zudo-doc](https://github.com/zudolab/zudo-doc)** | このガイドが構築されているドキュメントサイトフレームワーク。zfbの上に構築されている。 | 6レベルのテスト分類（Vitestユニット → 静的dist読み取り → Playwrightマルチフィクスチャーe2e → verify-ui）、remark/rehypeゴールデンフィクスチャのコーパス + mdastツリーファクトリー |
-| **[zmanuals](https://github.com/Takazudo/takazudomodular-manuals)** | Takazudo Modularのハードウェアマニュアルサイト -- 日本語翻訳とPDFパイプライン。 | crawl-all-pages Playwrightスペック + 高速HTTPスモーククローラー、加えて `pdf:verify`/`pdf:validate` によるデータパイプライン整合性チェック |
-| **[zudosg](https://github.com/Takazudo/zudo-sg)** | コンポーネントライブラリ + スタイルガイドのモノレポ（`@zudo-sg/ui`、デモサイトとドキュメントサイトを含む）。 | strictなリンクチェック + html-validateをすべてのPRでLevel 3ビルド出力ゲートとしてまとめて実行 |
-| **[zdtp](https://github.com/Takazudo/zudo-design-token-panel)** | デザイントークン検査パネルコンポーネント（`@takazudo/zdtp`）。このサイトの依存関係ではなく、これらのパターンのソースプロジェクト。 | コンポーネントテストのjsdom/browserプロジェクト分割 -- 大部分はjsdom、実際の算出スタイルをアサートするひと握りは `browser` プロジェクトで |
-| **takazudo-auth** | セッションでゲートされた認証アプリ。非公開。 | dev・preview・本番をまたぐ、Playwright `storageState` によるセッション再利用を伴う環境階層化ログインフロー |
+| **zudo-text**（非公開） | Tauriで作ったデスクトップのテキストエディター | WebKitとChromium、クラウドサービスの状態を持つフェイク、macOSでの細いネイティブのレーン |
+| **[Takazudo Modular](https://takazudomodular.com/)**（ソースは非公開） | ハードウェアのWebショップ | 本番ビルドに対するE2E、デプロイ済み環境に対する契約テスト |
+| **pgen**（非公開） | Cloudflare Workersのバックエンドを持つ、模様のジェネレーター | GPUでの描画、コミットした見た目のベースライン、D1とR2、MCPサーバー |
+| **takazudo-auth**（非公開） | ログインのサービス | プレビューと本番でのログイン済みの操作 |
+| **[zfb](https://github.com/Takazudo/zudo-front-builder)** | Rustで書いた静的サイトのビルドツール | 大きな `cargo` のスイート、ビルド出力、プラットフォーム別バイナリのリリース |
+| **[mdx-formatter](https://github.com/Takazudo/mdx-formatter)** | Rustのエンジンを持つMarkdownとMDXのフォーマッター | フィクスチャと、「2回整形しても変わらない」という性質 |
+| **[zudo-doc](https://github.com/zudolab/zudo-doc)** | このサイトのフレームワーク | remarkとrehypeのプラグイン、コミットしたHTMLとの比較 |
+| **[zmanuals](https://github.com/Takazudo/takazudomodular-manuals)** | ハードウェアのマニュアルとPDFのパイプライン | 全ページのクロール、データの整合性チェック |
+| **[zudo-sg](https://github.com/Takazudo/zudo-sg)** | コンポーネントライブラリとスタイルガイド | ビルド済みサイトのリンクとHTMLのチェック |
+| **[zdtp](https://github.com/Takazudo/zudo-design-token-panel)** | デザイントークンを表示するパネル | jsdomでのコンポーネントテスト、算出スタイルのための少数の実ブラウザーテスト |
 
-## 共通テーマ
-
-すべてのプロジェクトを通じて、1つのテーマが浮かび上がります：**テストアプローチはデプロイ先に合わせなければなりません**。Webアプリにはブラウザレベルのテストが必要です。CLIツールには出力検証が必要です。Tauriアプリには WebKit固有のテストが必要です。普遍的なテスト設定は存在せず、特定のコンテキストに適したテスト設定があるだけです。
+ここにある構成は、どれもほかのプロジェクトにそのまま当てはまるものではありません。何をテストすべきかは、出荷先で決まります。ブラウザーか、ターミナルか、ネイティブのWebViewか、レジストリかです。

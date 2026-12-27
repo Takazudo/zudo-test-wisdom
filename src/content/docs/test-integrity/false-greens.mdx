@@ -1,0 +1,39 @@
+---
+title: False Greens
+description: Ways a passing check proves nothing, because it agrees with itself, looks at the wrong object, or no longer looks at anything.
+sidebar_position: 2
+---
+
+## The Check Agrees With the Code It Checks
+
+- **A round trip is not a proof.** `verify(sign(x))` and `hash(x) === hash(x)` pass with a wrong encoding, because both sides share the bug. Pin one result to a value from an independent tool (`sha256sum`, `openssl`, a vector from the specification), and assert that every accepted input type gives the same result.
+
+```ts
+it("matches the known SHA-256 digest of 'hello world'", async () => {
+  // echo -n "hello world" | sha256sum
+  const digest = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+  expect(await hashContent("hello world")).toBe(digest);
+  expect(await hashContent(new TextEncoder().encode("hello world").buffer)).toBe(digest);
+});
+```
+
+- **An expected value read just before the step** comes from the same field that the code is about to copy. Take it once, where the value is born, and assert it after every transition.
+- **A hand-built final object** carries what its author expects. A gate was tested against a "ready" record with a field that the real transition dropped, so every real run failed and every test was green. Drive the real transitions and give their output to the gate. Hand-written objects are fine for negative cases.
+- **`toMatchObject` on the fields you already trusted** runs through the new field without looking at it. When a field is the subject of the change, name it in the assertion.
+
+## The Check Looks at Nothing
+
+- **Two blank images have no difference.** Before you compare pixels, assert that the reference and the result are not empty.
+- **A guard whose target has moved still passes.** Two style guards read one CSS file. The rules they guard had moved to another file long before, so for months both reported OK about nothing. A guard, a scanner or a glob must fail when it finds no target.
+- **A selection that matches no test exits green.** Assert the number of tests that ran, not only the exit code. See [Playwright Patterns](../tool-patterns/playwright-patterns.mdx).
+- **A skip is not a pass.** When a precondition should always hold, assert it. A `test.skip` on it turns into a permanent green.
+
+Break the thing once on purpose and watch the check fail. That takes a minute and finds all four.
+
+## An Absence Check That Trips Over Its Own Fixture
+
+A build test asserted that the bundle contains no `?raw`. The pipeline inlined a fixture file correctly, and the text of that fixture explained that it tests `?raw`. The assertion failed on the explanation. It looked like a product bug and first appeared on CI, because only CI ran that lane.
+
+- Search the fixture payload for the forbidden token before you add the check.
+- Assert presence with a marker that nobody writes by accident, such as `ZFB_MARKER_RAW_INLINED`. Keep absence checks for real syntax, and keep that syntax out of the text of fixtures.
+- When all presence checks pass and only the absence check fails, look at the fixture first.

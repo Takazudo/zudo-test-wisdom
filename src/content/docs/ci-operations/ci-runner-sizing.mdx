@@ -1,6 +1,6 @@
 ---
 title: CI Runner Sizing
-description: Provider choice by repo visibility, Blacksmith runner shapes and pricing, the default-small stance, and the four rules for when a bigger or different runner actually helps.
+description: Comparing providers for the same job, checking a migration, and the few cases in which a bigger runner really helps.
 sidebar_position: 6
 ---
 
@@ -34,220 +34,25 @@ Labels show the request. Match the assigned runner name and setup logs to the pr
 
 Compare matched runs with equal coverage. Creation to start estimates waiting and may include dependencies. Start to completion measures execution. Separate cache restore and save from installation and compare cold and warm runs before changing cache policy. Use the provider's billing records to validate estimates.
 
-## macOS (Apple Silicon) Runners
+## macOS Runners
 
-macOS is a different cost universe, and the shape of that difference decides how you are allowed to use it.
+The smallest Blacksmith Mac has six vCPUs (`blacksmith-6vcpu-macos-latest`) and uses the allowance [20 times as fast](https://docs.blacksmith.sh/blacksmith-runners/overview) as the smallest Linux runner, about $0.08 per minute. A [GitHub macOS runner](https://docs.github.com/en/billing/reference/actions-runner-pricing) costs about $0.06 in a private repository.
 
-- **The smallest macOS shape is six vCPU.** There is no small, cheap Mac runner — the entry price is a six-vCPU machine (`blacksmith-6vcpu-macos-latest` and pinned variants such as `blacksmith-6vcpu-macos-15`), with a twelve-vCPU option above it.
-- **Billing is roughly 20× a two-vCPU x64 minute.** A six-vCPU macOS minute runs about **$0.08/min** — twenty times the ~$0.004/min x64 rate. That multiplier, not the absolute number, is what you have to design around.
+So the trigger decides the bill. A job of 45 minutes costs about $110 a month when it runs every night, and about $1,400 when it runs on 400 PRs. Put Mac lanes on a [schedule](./scheduled-re-exam.mdx) and let people start them by hand.
 
-The consequence is a hard architectural rule, not a preference:
+## When a Bigger Runner Helps
 
-<Danger>
+Start with two vCPUs. Most waiting falls between the turns of an agent, where no person is watching. Go bigger for a named reason:
 
-**Mac lanes are viable as `schedule:` + `workflow_dispatch:` jobs — never per-PR at agent-driven PR volume.** The 20× multiplier turns a routine Mac job into a four-figure monthly line item the moment it runs on every pull request.
+| What you see | Does a bigger runner help? |
+| --- | --- |
+| The suite is slow and its workers follow the number of cores | Yes. Twice the cores take about half the time for the same price |
+| The suite is slow, but `workers` is a fixed number, or one large file runs in sequence | No, you only pay more. See [Playwright Patterns](../tool-patterns/playwright-patterns.mdx) |
+| Timeouts while the workers and the dev server share two cores | Yes, from two to four. After that the time stays the same and the price doubles |
+| Timeouts while the CPU is idle and requests are waiting | No. The [application](../test-integrity/deflaking-recipe.mdx) has too many requests open |
+| The JavaScript heap runs out of memory | No. It only happens later. Give each process fewer files with `vitest --shard`, and run **all** shards |
+| `pnpm -r` hardly uses the cores | No. See [Making a CI Gate Faster](./ci-gate-optimization.mdx) |
+| The bill is too high | No, and a smaller one hardly helps either. Run the expensive lane less often: only on PRs into `main` and at night, see [Release Rounds](./release-rounds-branch-strategy.mdx) |
 
-Worked example: a nightly 45-minute Mac exam costs `45 × $0.08 ≈ $3.6/night ≈ ~$110/month` — bounded and predictable. The *same* job wired to run per-PR at ~400 CI runs/month would cost `400 × 45 × $0.08 ≈ ~$1,400/month`. Same work, an order of magnitude apart, purely because of the trigger.
-
-</Danger>
-
-There is an upside hiding in that math. The predictable ~$110/month figure is what finally makes a **scheduled real-GPU heavy lane feasible** for a project whose Metal/WebGL coverage currently runs only on a developer's local Mac. This is exactly the "environment-incapable" and "platform-incapable" case from the [Heavy Test Decision Rule](../decision-guide/heavy-test-decision.mdx#classify-by-why-it-is-heavy): tests that need a real GPU or real macOS move to a **scheduled T3 tier on capable hardware**. Hosted Apple-silicon runners are what make that tier a bounded monthly cost instead of "hope someone runs it locally before release." See [Scheduled Re-exam and Night Exam](./scheduled-re-exam.mdx) for how the scheduled macOS job itself is wired.
-
-## The Four Runner-Sizing Rules
-
-The labels and prices are the easy part. The hard part is knowing when a bigger or different runner is the right tool — because the instinct to "just throw more cores at it" is right about half the time and actively wrong the other half. These four rules are the core wisdom of this page.
-
-### The default: the smallest shape that works
-
-Before the four rules earn their keep, hold the default: **every lane runs on the smallest, cheapest shape that completes reliably** — `2vcpu` until something below names a reason otherwise.
-
-The justification is an AI-dev-era observation about whose time CI latency actually spends. When implementation is agent-driven, a slower lane's wall-clock lands between agent turns, not in a human's foreground wait — the agents produce work faster than any human reviews it, so a PR gate that takes a few extra minutes still finishes comfortably inside human review cadence. Latency nobody is waiting on is not worth paying for.
-
-So a bigger or more exotic runner needs an **explicitly named reason**, not a vibe. Legitimate ones look like: a preview deploy the team genuinely sits and waits on, an OS-specific build environment (macOS, Windows), or a failure mode diagnosed under Rule 2 or Rule 3. Rule 1 tells you what a bigger runner buys when you choose to buy it — the default is still not to buy it until the latency has a named owner.
-
-### Rule 1: A bigger runner is a latency lever, not a cost lever
-
-For a **parallelizable** workload, going bigger buys you speed, not savings.
-
-Playwright workers scale with cores **by default**, and — from the pricing section above — price scales linearly with cores. Those two linear relationships cancel: doubling from four to eight vCPU roughly halves the wall-clock while total cost stays about the same, because you pay twice the per-minute rate for about half as many minutes. The cancellation rests entirely on that first leg — it holds only while the job's *effective* worker count actually scales with the added cores.
-
-```text
-4vcpu:  ~10 min  ×  ~$0.008/min  ≈  $0.08
-8vcpu:  ~5 min   ×  ~$0.016/min  ≈  $0.08   ← half the wait, same bill
-```
-
-So the decision is purely about feedback-loop speed. Size a parallelizable job **up** when a faster PR gate is worth engineering attention; leave it small when the wait is already tolerable. Do not size up expecting the bill to shrink — for this class of work it will not.
-
-For a Playwright suite specifically, run one check before buying any cores: `fullyParallel` defaults to `false`, which serializes the tests inside each file onto a single worker, so the suite's floor is its slowest single file rather than `total ÷ workers` — and cores added past that floor buy nothing at all. See [`fullyParallel` Defaults to False — the Mega-File Tail](../tool-patterns/playwright-patterns.mdx#fullyparallel-defaults-to-false-—-the-mega-file-tail).
-
-<Tip>
-
-The cancellation breaks in two ways, and only one of them looks serial. Work that is *inherently* serial — a single-threaded build step, a serial migration — gets **no** wall-clock benefit from more vCPU; for that job a bigger runner is pure added cost. And work that is inherently parallel can be **artificially capped**: an explicit `workers: N` in `playwright.config.ts` (or a fixed numeric `--workers=N` on the CLI — a percentage like `--workers=50%` still scales with cores) pins concurrency, which removes the "workers scale with cores" leg of the cancellation. A capped job is not serial — a bigger runner can still relieve CPU starvation at the pinned count, which is Rule 3's territory and has Rule 3's ceiling — but it loses the automatic scaling this rule promises: past the point of no contention, cost keeps climbing and wall-clock stops moving. "It's Playwright" is not proof the job scales; check the config for a pinned `workers` value before sizing up.
-
-</Tip>
-
-### Rule 2: A bigger runner does NOT fix memory-bounded failures
-
-This is the most expensive mistake, because a bigger machine *looks* like it should help and sometimes appears to for a while.
-
-A vitest/jsdom lane hitting a JavaScript heap OOM was **not** fixed by moving from two to four vCPU. A larger machine raises the heap ceiling, which only delays the same OOM — the process still climbs to the new ceiling and dies. The failure is bounded by memory *accumulation*, and a taller ceiling does not change the slope of the climb.
-
-The actual fix is to **bound the per-process file count** so memory is reclaimed between shards:
-
-```bash
-vitest --shard=1/4
-```
-
-Sharding caps how many test files a single worker process loads before the run rolls to a fresh process, which keeps peak heap under the ceiling regardless of the machine's total RAM. Note that `--shard=1/4` runs only the *first* of four shards — a CI lane must run all four (`1/4` through `4/4`, in a matrix or in sequence) or three-quarters of the suite silently goes unrun. The flag bounds per-process memory; it does not by itself execute the whole suite. (Evidence: zudolab/zudo-pattern-gen#1912 — a heap-OOM lane in pgen, Takazudo's private GPU pattern generator with a Cloudflare Workers backend, that survived the 2→4vCPU upgrade and only went green once `--shard` bounded the per-process file count.) See [Vitest Patterns](../tool-patterns/vitest-patterns.mdx) for the surrounding worker- and timeout-budget configuration.
-
-The local-side counterpart -- a shared dev machine starved by concurrent heavy lanes, where the lever is admission rather than lane shape -- is [Local Heavy-Lane Admission](../decision-guide/local-heavy-lane-admission.mdx).
-
-<Warning>
-
-**"It passed after I upsized" is not proof the size was the cause.** A memory-bounded failure that clears on a bigger runner has often just moved below the noise threshold for that day's file ordering — it will resurface the next time the suite grows. Confirm the mechanism (is peak heap the binding constraint?) before you attribute the fix to vCPU.
-
-</Warning>
-
-### Rule 3: Diagnose the failure mode before resizing
-
-Rule 2 says a bigger runner does not fix memory problems — but it genuinely *does* fix a different problem that looks almost identical from the outside.
-
-**CPU starvation:** on a two-vCPU runner, e2e workers and the dev server contend for the same two cores. Under contention, specs miss their timing budgets and fail as timeouts — which reads, on the surface, exactly like a flaky or under-resourced test. Here, moving to four vCPU **is** the fix: giving the dev server and the test workers their own cores removes the contention. (Evidence: zudolab/zudo-pattern-gen#3321 — spec timeouts under two-core contention, resolved by four vCPU.) If the resize leads you to tune worker counts through an environment variable, validate the value at the boundary — a Playwright `workers` override that coerces to `NaN` [runs zero tests and exits green](../tool-patterns/playwright-patterns.mdx#a-bad-workers-value-runs-zero-tests-and-exits-green), a false green worse than the timeouts you started with.
-
-This fix has a ceiling that Rule 1's cancellation does not. The mechanism is relieving **contention at a fixed worker count** — not adding parallelism — and it saturates: roughly once the pinned workers and the dev server each have a core of their own, further vCPU buys nothing. With `workers: 2` pinned, a 4→8 vCPU bump hands two workers and one dev server more idle cores than they can use — wall-clock ~unchanged, bill doubled, which is Rule 1's pinned-workers trap entered from the other side. Treat the core count as a heuristic, not a formula (browsers spawn subprocesses, and the OS takes its share); the real stopping condition is that the contention timeouts are gone and one more size step no longer moves wall-clock. Size up to that point, then stop.
-
-So two failures that both present as "tests dying under load" have **opposite** remedies:
-
-```mermaid
-flowchart TD
-  A[Tests failing under load] --> B{What is the binding constraint?}
-  B -->|Peak heap climbs to the ceiling<br/>then OOM| C[Memory-bounded<br/>Rule 2]
-  B -->|Workers + dev server<br/>contend for cores → timeouts| D[CPU starvation<br/>Rule 3]
-  B -->|Same-origin requests queued in the<br/>network waterfall while CPU sits idle| E[Connection starvation<br/>see Note below]
-  C --> C1[Bigger runner does NOT fix it<br/>Fix: vitest --shard]
-  D --> D1[Bigger runner DOES fix it<br/>2vcpu → 4vcpu]
-  E --> E1[Bigger runner does NOT fix it<br/>Fix: app/serving layer]
-```
-
-The rule that follows: **diagnose the binding constraint before you resize, and size each job to its own failure mode.** Do not uniform-size a whole workflow — a memory-bound vitest lane and a CPU-starved e2e lane in the same workflow want different treatments, and a blanket "everything to 8vcpu" masks the memory bug while overpaying for the jobs that never needed it.
-
-<Note>
-
-A third failure mode presents identically and answers to **neither** lever: **connection starvation** — the browser's per-host connection pool (6 per host in the HTTP/1.1 case) exhausted by a dev-server module storm, so waits time out while CPU sits idle. Idle CPU alone is not enough to take this branch (remote I/O, a blocked lock, or a hung dependency looks the same) — require the network-waterfall evidence: same-origin requests stalled in queue. The pool does not grow with vCPU; the fix is at the app/serving layer. See [catalog entry 6 in the Flake Root-Cause Catalog](../test-integrity/deflaking-recipe.mdx#part-1-—-root-cause-catalog-6-in-app-background-work-starving-unrelated-waits-connection-starvation).
-
-</Note>
-
-### Rule 4: Cost control comes from trigger design, not runner choice
-
-The single largest lever on your CI bill is **not** which runner you pick — it is **when the expensive lanes run at all.**
-
-A heavy lane on an eight-vCPU runner that fires on every topic PR costs far more than the same lane on a schedule, and the runner size is a rounding error next to that difference. The macOS math above is the extreme case — 20× per minute makes the trigger the whole story — but the principle holds for any expensive lane.
-
-Gate expensive lanes by two things:
-
-1. **PR base branch.** Run the heavy suite only on release/round PRs — those whose base is `main` — not on every topic-branch PR feeding into an integration branch. Most PRs in an agent-driven flow are topic PRs; keeping the heavy lane off them removes the bulk of the cost. See [Release Rounds § Gating Heavy CI by Base Branch](./release-rounds-branch-strategy.mdx#gating-heavy-ci-by-base-branch) for the concrete branch topology and CI workflow this rule assumes.
-2. **A nightly `schedule:`.** Back the base-branch gate with a scheduled full run so nothing that skipped the topic PRs goes unverified for long. This is the T3 [scheduled re-exam](./scheduled-re-exam.mdx) tier doing its job.
-
-Reach for a bigger runner to make a lane *faster* (Rule 1); reach for trigger design to make a lane *cheaper* (Rule 4). Conflating the two — trying to save money by downsizing a per-PR heavy lane instead of moving it off per-PR entirely — optimizes the rounding error and ignores the bill.
-
-## `pnpm -r` Runs in Topological Chunks
-
-The four rules above all assume the job's shape is what you think it is. For a monorepo whose test lane is one `pnpm -r run test`, that assumption usually breaks in the same place, upstream of every sizing decision: **`pnpm -r` does not fan every package out at once — it executes in topological chunks, and the next chunk cannot start until the whole previous one has drained.** One slow package is therefore a barrier, not merely a slow package. Measured on a 55-package workspace, a seven-minute worker-test suite held 12 unrelated packages behind it, and the effective parallelism of the entire fanout was **1.27× on a twelve-core box** — a machine bought for parallel work spent nearly the whole run doing one thing at a time.
-
-That ratio is the diagnostic, and it is arithmetic on numbers the run already prints:
-
-```text
-effective parallelism = Σ(per-package wall time) ÷ (run wall time)
-
-55 packages, 12 vCPU available  →  1.27×   ← cores bought, not used
-```
-
-A ratio near 1× on a many-core runner means the lane is barrier-bound — and that is Rule 1's cancellation breaking from a direction Rule 1 does not cover. The workload *is* parallelizable and nothing pinned a worker count; cores still buy nothing, because the scheduler above the workers refuses to overlap the chunks. **Check this ratio before sizing a monorepo test lane up**, or a bigger runner becomes the pure-added-cost case wearing a parallel job's clothes.
-
-### Severity scales with the package count
-
-Do not carry 1.27× into a workspace it does not describe. The same measurement on a four-package workspace with exactly one real dependency edge — so at most two chunks — found **4.41 s of idle in a 37.7 s run (11.7%)**, and **3.18 s of 36.8 s (8.6%)** on a second run. One package there accounts for 80% of the wall time, so removing the barrier entirely would save about four seconds out of thirty-eight: a refactor nobody should schedule.
-
-More packages means more chunks, and more packages stalled inside each one, so the pattern's severity scales with the package count. At 55 packages it is the dominant cost of the lane; at four it is noise. Measure your own ratio before spending anything on it.
-
-### Two levers, and the per-process startup tax
-
-Once the ratio says the lane is barrier-bound, there are two ways out.
-
-**Exclude the barrier package.** When the slow package already has its own CI job, running it inside the fanout as well pays for it twice *and* serializes everything behind it:
-
-```bash
-pnpm -r --filter '!@scope/worker-tests' run test
-```
-
-**Or remove the chunking entirely**, by moving to a single scheduler at the workspace root — a root vitest config whose `test.projects` covers every package. One scheduler distributes *test files* across workers, so there are no package chunks left to wait on. See [Project-Level Vitest Configs](../tool-patterns/vitest-patterns.mdx#project-level-vitest-configs) for the config shape.
-
-The second lever collects a bonus the first does not. `pnpm -r run test` boots one test-runner process per package, and that startup costs roughly **0.6–1 s per package** before a single test executes. Across 55 packages that is about a minute of pure process startup on every run, which no runner size reduces. A single root scheduler pays it once.
-
-### Check the edge is real before removing a barrier
-
-Where a real dependency edge exists, topological order is a correctness prerequisite, not only a throughput cost. Measured case: a package's TypeScript declaration pass imports a sibling package's types, so building the dependent first does not run slowly — it fails outright with `TS2307`. That is precisely why the workspace in question hard-codes a `WORKSPACE_BUILD_ORDER` constant as the single source of truth for the order, instead of trusting whatever order an invocation happens to produce.
-
-<Warning>
-
-**Classify the barrier before you delete it.** A barrier that exists only because one package is slow is a throughput problem, and the levers above apply to it. A barrier that exists because a dependent consumes its dependency's build output is load-bearing — and dropping topological ordering as a throughput optimization turns a slow build into a broken one.
-
-</Warning>
-
-## Timing Retros Read Job-Level Timestamps
-
-Every rule on this page sits downstream of a measurement, and the most convenient measurement available is the wrong one. `gh run list` reports workflow-level `createdAt` → `updatedAt`, and that interval **includes the time the run spent waiting for a runner.** Queue wait and execution are different signals with different owners, and a number that silently adds them together cannot support any decision above.
-
-The gap is not marginal. Measured: two runs sat **72–73 minutes in the queue** before they started executing. At workflow level, a perfectly normal 62-minute execution inside such a run reads as a **134-minute** near-death run — a number that sends someone resizing a lane whose actual duration never moved.
-
-Short jobs distort worse, proportionally. One sampled run had a **seven-second** pure-Node guard job wait **303 seconds** for a runner. At workflow level that wait is indistinguishable from work: it reads as a five-minute regression in a gate whose actual work was 232 s.
-
-### Read the jobs endpoint, not the run list
-
-The corrected measurement is job-level `startedAt` → `completedAt`, which the run's jobs endpoint reports per job:
-
-```bash
-gh api repos/{owner}/{repo}/actions/runs/<run-id>/jobs \
-  --jq '.jobs[] | {name: .name, started: .started_at, completed: .completed_at}'
-```
-
-Re-measuring does not always overturn the claim. A documented "~3 min" e2e job, re-measured this way, came back at **212 s and 242 s** — the claim survived. The re-measurement was still worth doing, because what was broken there was the protocol, not the number.
-
-Everything that aggregates runs inherits the same defect: budget dashboards, cancellation-rate stats, and especially **"X% of runs hit the timeout cap" claims need re-verification at job level before they drive a decision.** A cap-hit rate computed from workflow timestamps counts queue-heavy runs as timeouts they never were, and then argues for exactly the wrong lever — a bigger runner for a lane that was never slow. The "under 10 minutes" PR-gate budget in [Execution Tiers](../decision-guide/execution-tiers.mdx) is an execution budget in the same sense: measure it at job level, or you are tuning your lane against a queue you do not control.
-
-### An unpinned timing claim silently regresses
-
-A number with no stated source rots quietly. The "~3 min" claim above named no timestamp source, so it was right by luck — and the next person to refresh it would reach for `gh run list`, the convenient command, write a workflow-level number under the same sentence, and nothing would fail. **Pin the source next to the number**: which endpoint, which field pair, how many samples.
-
-Keeping the signals apart is what makes them comparable over time. The matched experiment behind these figures recorded queue delay, setup, and job execution separately for exactly that reason, and those signals then moved independently: per-job queue-delay maxima went from 83/17/13/14/11 s before a change to 18/14/12/14/15 s after, while critical-path job maxima stayed inside the same 313–484 s band throughout. Blended into one workflow-level number, that queue improvement would have read as an execution change nobody made.
-
-Rule 3 says diagnose the failure mode before resizing. These two sections are the sentence underneath it: **diagnose with numbers that measure the thing you are about to change** — the lane's own execution, not the scheduler above it and not the queue in front of it.
-
-The full experiment protocol these measurements feed — which clock is the target, how many identical-SHA samples decide a keep or a revert, and how to prove that the faster gate still runs the same tests — is [CI Gate Optimization](./ci-gate-optimization.mdx).
-
-## Putting It Together
-
-| Symptom | Wrong instinct | Right lever |
-|---|---|---|
-| Choosing a provider | Assume a fixed discount | Compare included compute, equivalent work and measured latency |
-| Public repo's standard runners feel slow | Move to a paid provider or a larger runner | Stay on the free standard shape unless you are deliberately buying speed — larger runners are charged even on public repos |
-| PR gate feels slow, work parallelizes | Leave it; cores cost money | Size **up** for latency (Rule 1) — cost is ~flat while effective concurrency scales with cores (check for a pinned `workers` first), and only with a named reason (the default is the smallest shape) |
-| vitest/jsdom heap OOM | Bump 2→4vCPU for more RAM | `vitest --shard` (Rule 2) — size does not fix it |
-| e2e specs time out under load | Assume flaky, add retries | Diagnose first: CPU starvation → 2→4vCPU, only until contention clears (Rule 3); connection starvation → fix the app/serving layer, resizing won't help |
-| Monthly CI bill too high | Downsize the runners | Gate lanes by base branch + schedule (Rule 4) |
-| Need real GPU / macOS coverage | Run it per-PR on a Mac runner | Scheduled T3 macOS lane (~$110/mo, not ~$1,400/mo) |
-| `pnpm -r` fanout barely beats serial on a many-core runner | Buy more cores | Find the chunk barrier — `--filter '!pkg'`, or a single root scheduler — after confirming the edge is not a real dependency |
-| A lane looks minutes slower in a timing retro | Resize or re-tune that lane | Re-measure at job level (`startedAt` → `completedAt`); workflow timestamps include runner-queue wait |
-
-The through-line: **a runner label is a two-token edit, but choosing it well means naming the binding constraint first.** Latency, memory, CPU contention, and total cost are four different problems with four different levers, and a bigger runner is the correct answer to exactly two of them — latency (Rule 1) and CPU starvation (Rule 3) — with both answers bounded by the same config knob: the effective worker count.
-
-## References
-
-- [Execution Tiers](../decision-guide/execution-tiers.mdx) — the T0–T4 model these sizing rules serve.
-- [Heavy Test Decision Rule](../decision-guide/heavy-test-decision.mdx) — how environment- and platform-incapable tests reach the scheduled macOS tier.
-- [Scheduled Re-exam and Night Exam](./scheduled-re-exam.mdx) — how the scheduled (T3) macOS job is actually built.
-- [CI Gate Optimization](./ci-gate-optimization.mdx) — the acceptance protocol these timing rules feed: naming the clock, the median-of-three sample rule, and the identity proof that a faster gate did not quietly lose coverage.
-
-## Scope of the optimization
-
-Speeding up the same suite preserves canonical test identities and real-environment evidence, not merely test counts. Replacing/consolidating tests instead needs a guarantee mapping; reducing frequency or retiring detection needs the explicit timing/risk decision in [test lifecycle](../decision-guide/test-lifecycle.mdx). [AI suite audit](./ai-suite-audit.mdx) compares these alternatives and distinguishes billed execution, elapsed wait, and estimates. [Change-scoped verification](./change-scoped-verification.mdx) governs selection and reusable results. Removing merge waiting under [transient-red development](./transient-red-development.mdx) does not itself reduce runner cost.
+- **Find out what limits the job before you resize it.** A suite that passes after an upgrade has not proved that the size was the cause.
+- **Size each job by itself.** One size for the whole workflow pays too much for some jobs and hides a memory problem in others.
