@@ -295,7 +295,7 @@ const { chromium } = await findPlaywright();
  * works, so it stays flag-free and the default-cache branch returns {} (unchanged).
  * executablePath fallback order when the default cache is absent (web/WSL, CDN download blocked):
  *   1. PLAYWRIGHT_EXECUTABLE_PATH env var (our own var — we read it and pass executablePath)
- *   2. /opt/pw-browsers/<newest>/chrome-linux/chrome (pre-installed by infra)
+ *   2. /opt/pw-browsers/<newest>/chrome-linux64/chrome or chrome-linux/chrome (pre-installed by infra)
  */
 async function resolveBrowserOpts() {
   const { existsSync, readdirSync } = await import("node:fs");
@@ -326,19 +326,17 @@ async function resolveBrowserOpts() {
   if (envPath) {
     return withArgs({ executablePath: envPath });
   }
-  // Branch 3: glob /opt/pw-browsers/*/chrome-linux/chrome (newest build number wins)
+  // Branch 3: newest build under /opt/pw-browsers. Chrome for Testing builds (Playwright
+  // 1.57+, x64) unpack into chrome-linux64/, older and arm64 builds into chrome-linux/.
   const optBase = "/opt/pw-browsers";
   if (existsSync(optBase)) {
-    const dirs = readdirSync(optBase)
-      .filter((d) => existsSync(`${optBase}/${d}/chrome-linux/chrome`))
-      .sort((a, b) => {
-        // Numeric sort on trailing build number (e.g. "chromium-1234" → 1234)
-        const numA = parseInt(a.replace(/\D+/g, ""), 10) || 0;
-        const numB = parseInt(b.replace(/\D+/g, ""), 10) || 0;
-        return numB - numA;
-      });
-    if (dirs.length > 0) {
-      return withArgs({ executablePath: `${optBase}/${dirs[0]}/chrome-linux/chrome` });
+    const buildNumber = (binary) => Number(/chromium-(\d+)/.exec(binary)?.[1] ?? 0);
+    const [newest] = readdirSync(optBase)
+      .flatMap((d) => [`${optBase}/${d}/chrome-linux64/chrome`, `${optBase}/${d}/chrome-linux/chrome`])
+      .filter((binary) => existsSync(binary))
+      .sort((a, b) => buildNumber(b) - buildNumber(a));
+    if (newest) {
+      return withArgs({ executablePath: newest });
     }
   }
   return withArgs();
