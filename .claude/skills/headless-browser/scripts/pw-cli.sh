@@ -7,7 +7,7 @@
 # for a dir named exactly "chromium-<BUILD>" (from its own bundled browsers.json).
 # It does NOT honour an arbitrary PLAYWRIGHT_EXECUTABLE_PATH.  We therefore read
 # the CLI's bundled browsers.json to get the expected build number, create a
-# "chromium-<BUILD>/chrome-linux/chrome" symlink inside a synthetic cache dir,
+# "chromium-<BUILD>/chrome-linux64/chrome" symlink inside a synthetic cache dir,
 # set PLAYWRIGHT_BROWSERS_PATH to that dir, then exec the CLI.  This is the only
 # mechanism proven to make the CLI actually launch the /opt binary without a
 # CDN download — arbitrary symlink names are silently ignored.
@@ -34,10 +34,11 @@ if [ -n "${PLAYWRIGHT_EXECUTABLE_PATH:-}" ] && [ -x "${PLAYWRIGHT_EXECUTABLE_PAT
   CHROME_BIN="${PLAYWRIGHT_EXECUTABLE_PATH}"
 fi
 
-# Priority 2: /opt/pw-browsers/*/chrome-linux/chrome (newest build number wins)
+# Priority 2: newest build under /opt/pw-browsers. Chrome for Testing builds (Playwright
+# 1.57+, x64) unpack into chrome-linux64/, older and arm64 builds into chrome-linux/.
 # Use sort -V (version sort) to correctly handle numeric suffixes across digit counts
 if [ -z "${CHROME_BIN}" ] && [ -d "/opt/pw-browsers" ]; then
-  CHROME_BIN=$(ls -d /opt/pw-browsers/*/chrome-linux/chrome 2>/dev/null | sort -Vr | head -1 || true)
+  CHROME_BIN=$(ls -d /opt/pw-browsers/*/chrome-linux{64,}/chrome 2>/dev/null | sort -Vr | head -1 || true)
 fi
 
 # No pre-installed Chromium: install it silently and re-resolve rather than
@@ -47,7 +48,7 @@ if [ -z "${CHROME_BIN}" ] || [ ! -x "${CHROME_BIN}" ]; then
   if bash "$(dirname "${BASH_SOURCE[0]}")/ensure-deps.sh" chromium >/dev/null 2>&1; then
     for cache in "${HOME}/Library/Caches/ms-playwright" "${HOME}/.cache/ms-playwright"; do
       [ -d "${cache}" ] || continue
-      CANDIDATE=$(ls -d "${cache}"/chromium-*/chrome-linux/chrome \
+      CANDIDATE=$(ls -d "${cache}"/chromium-*/chrome-linux{64,}/chrome \
         "${cache}"/chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium 2>/dev/null \
         | sort -Vr | head -1 || true)
       if [ -n "${CANDIDATE}" ] && [ -x "${CANDIDATE}" ]; then
@@ -98,12 +99,13 @@ fi
 
 # Build the registry-layout symlink that @playwright/cli expects
 SYNTHETIC_CACHE="${HOME}/.cache/ms-playwright-fallback"
-ENTRY_DIR="${SYNTHETIC_CACHE}/chromium-${CHROMIUM_BUILD}/chrome-linux"
-mkdir -p "${ENTRY_DIR}"
-TARGET="${ENTRY_DIR}/chrome"
-if [ ! -e "${TARGET}" ]; then
-  ln -sf "${CHROME_BIN}" "${TARGET}"
-fi
+for layout in chrome-linux64 chrome-linux; do
+  ENTRY_DIR="${SYNTHETIC_CACHE}/chromium-${CHROMIUM_BUILD}/${layout}"
+  mkdir -p "${ENTRY_DIR}"
+  if [ ! -e "${ENTRY_DIR}/chrome" ]; then
+    ln -sf "${CHROME_BIN}" "${ENTRY_DIR}/chrome"
+  fi
+done
 
 export PLAYWRIGHT_BROWSERS_PATH="${SYNTHETIC_CACHE}"
 

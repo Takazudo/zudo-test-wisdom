@@ -1,224 +1,60 @@
 ---
-title: "Level 5: Deterministic + Visual Verification"
-description: Deterministic computed-style assertions paired with an informal visual screenshot review.
+title: "Level 5: Computed Styles and Screenshots"
+description: How to choose the signal for a visual check so that it cannot pass on a layout that is still wrong.
 sidebar_position: 6
 ---
 
-## What Level 5 Tests
+## Use Both Halves
 
-Level 5 covers UI/CSS verification through two distinct techniques, used together:
+- **Computed styles** ([`/verify-ui`](../claude/skills/verify-ui/index.mdx), `toHaveCSS`) give exact values but do not see composition: overlap, stacking, clipping by an ancestor.
+- **A screenshot** ([`/headless-browser`](../claude/skills/headless-browser/index.mdx)) shows the composition but needs a reader, who tends to see what they expect.
 
-1. **Deterministic computed-style assertions** -- extract exact CSS values from a running page and compare them against expected values. No LLM interpretation involved.
-2. **Screenshot capture for visual review** -- an informal look at the rendered page to catch composition problems (overlap, stacking context) that computed styles alone can't reveal.
+When the two disagree, look for the cause. Change an expected value only when the requirement changed, never because the screenshot looked fine. For a pixel comparison that can run in CI, use [committed baselines](../tool-patterns/visual-regression-baselines.mdx).
 
-The two tools:
+`getComputedStyle` resolves `height` to pixels and never to `auto`. For a collapsed container assert "not `0px`".
 
-- **[`/verify-ui`](../claude/skills/verify-ui/index.mdx)** -- dumps computed styles as JSON via `verify-styles.mjs`
-- **[`/headless-browser`](../claude/skills/headless-browser/index.mdx)** -- captures screenshots via `headless-check.js`
+## Write Down Expected and Forbidden Before You Measure
 
-## Why Both Are Needed
+A check can be exact and still answer the wrong question. That happens when you assert what is easy to extract instead of what was asked for.
 
-Computed style checks alone can miss visual issues that come from element interaction (overlapping, stacking context). Screenshots alone rely on human/LLM interpretation, which can have confirmation bias. Used together:
+1. **Look at the reference screenshots first**, before the DOM. Say the difference in one sentence: "The reason should sit above the budget, now they are side by side."
+2. **Name two states.** Expected is the layout that was asked for. Forbidden is the old broken state, or a partial fix that looks closer.
+3. **Assert both**: Expected is present and Forbidden is absent.
 
-| Approach | Strength | Weakness |
-|----------|----------|----------|
-| Computed-style assertions | Deterministic, exact values | Cannot see visual composition |
-| Screenshot review | Shows the full visual result | Relies on interpretation, not a pass/fail signal |
-| Both combined | Deterministic values + an informal visual sanity check | Still blind to canvas/non-DOM surfaces (see Blind Spots) |
-
-## Part 1: Deterministic Computed-Style Assertions
-
-Run `verify-styles.mjs` against the element in question. It navigates to the page, extracts computed styles and the bounding box for the selector, and dumps the result as JSON -- there is no `--check` flag. The assertion step is comparing the JSON values against what you expect.
-
-```bash
-LOGDIR=$(node $HOME/.claude/scripts/get-logdir.js)
-mkdir -p "$LOGDIR"
-node $HOME/.claude/skills/verify-ui/scripts/verify-styles.mjs \
-  "http://localhost:3000" ".hero-title" "$LOGDIR/verify-ui" "1200" "light"
-```
-
-Relevant excerpt of the JSON output:
+A real false pass: a row showed a reason and a budget side by side, and the request was to stack them. The first fix only widened the reason. The check reported PASS, because the text now spanned the width:
 
 ```json
-{
-  "styles": {
-    "font-size": "48px",
-    "color": "rgb(255, 255, 255)",
-    "display": "block"
-  }
-}
+{ "reasonSpansTriageWidth": true, "currentIsSideBySide": true }
 ```
 
-Compare each value against the requirement:
+The second field is the state that the request wanted to remove. The check should have required:
 
-```
-[PASS] font-size: 48px (expected: 48px)
-[PASS] color: rgb(255, 255, 255) (expected: rgb(255, 255, 255))
-[PASS] display: block (expected: block)
+```json
+{ "aiBudgetSideBySide": false, "aiAboveBudget": true, "sameColumn": true }
 ```
 
-The same script also reveals visibility problems that Level 1/2 tests cannot see -- see "The Common Failure This Catches" below.
+## End With a Verdict
 
-## Part 2: Screenshot Capture for Visual Review
+```
+Expected:  reason directly above the budget, same column
+Observed:  reason wider, still left of the budget
+Verdict:   FAIL, the forbidden layout is still there
+```
 
-<Note>
+Report **INCONCLUSIVE** when the selector did not resolve or the screenshot is ambiguous. If any signal matches the forbidden state, the verdict is never PASS.
 
-This is an **informal visual review**, not a deterministic pixel-diff check. This guide's current skill set has no pixel-diff tool -- capturing and reading a screenshot is a sanity look, useful for catching composition problems computed styles alone can't reveal, not a repeatable regression gate. For a deterministic, CI-gradable version of this screenshot half, see [Deterministic Visual Regression with Committed Baselines](../tool-patterns/visual-regression-baselines.mdx).
+## The Scripts Behind the Skills
 
-</Note>
+`verify-styles.mjs` writes JSON and one screenshot per width and color scheme. It has no `--check` flag, comparing is your part:
 
 ```bash
-# Full-page screenshot
-node $HOME/.claude/skills/headless-browser/scripts/headless-check.js \
-  --url http://localhost:3000 --screenshot full
-
-# Viewport-only screenshot
-node $HOME/.claude/skills/headless-browser/scripts/headless-check.js \
-  --url http://localhost:3000 --screenshot viewport
+node $HOME/.claude/skills/verify-ui/scripts/verify-styles.mjs \
+  "http://localhost:3000" ".hero" "./verify-ui-screenshots" "375,800,1200" "light,dark"
 ```
 
-There is no `--width`/`--height` flag. For a specific device viewport, pass it via stdin JSON instead:
+`headless-check.js` ignores a bare `--screenshot` without a message, so give it `viewport` or `full`. It blocks resources by default, so pass `--no-block-resources` when you look for errors. `hasErrors` covers page and console errors only, failed requests are in `networkErrors`. A custom viewport goes in as JSON on stdin:
 
 ```bash
 echo '{"url":"http://localhost:3000","viewport":{"width":375,"height":812},"captureScreenshot":"viewport"}' \
   | node $HOME/.claude/skills/headless-browser/scripts/headless-check.js
 ```
-
-For responsive checks across several widths in one run, use `verify-styles.mjs`'s `WIDTHS` argument instead -- it captures a screenshot at every width x scheme combination alongside the computed-style dump:
-
-```bash
-node $HOME/.claude/skills/verify-ui/scripts/verify-styles.mjs \
-  "http://localhost:3000" ".hero" "$LOGDIR/verify-ui" "375,800,1200" "light,dark"
-```
-
-## The Common Failure This Catches
-
-Consider the classic scenario:
-
-1. An AI agent adds a notification banner component
-2. Unit test confirms the component renders (Level 1 passes)
-3. DOM test confirms the element is in the tree (Level 2 passes)
-4. But the parent container has `overflow: hidden` and `height: 0`
-5. The banner exists in the DOM but is completely invisible
-
-Level 5 catches this. Running `verify-styles.mjs` against `.notification-container` returns:
-
-```json
-{
-  "styles": {
-    "height": "0px",
-    "overflow": "hidden"
-  }
-}
-```
-
-`getComputedStyle` always resolves `height` to a pixel value -- it is never `auto`. Assert that it is not `0px` (or matches the specific pixel height the layout requires), not `height: auto`:
-
-```
-[FAIL] height: 0px (expected: not 0px)
-[FAIL] overflow: hidden (expected: visible)
-```
-
-The screenshot from `headless-check.js` gives the same conclusion visually -- the banner is not visible on the page.
-
-## Capture Visual Intent Before You Pick a Metric
-
-Part 1's assertions are only as trustworthy as the values you chose to measure. There is a failure mode that survives every deterministic check: you assert a metric that is _convenient_ to extract instead of the one that encodes the actual visual requirement, it comes back green, and verify-ui reports PASS on a layout that is still wrong. The JSON is exact; it just answers the wrong question. This is confirmation bias in deterministic clothing -- and it is exactly what [`/verify-ui`](../claude/skills/verify-ui/index.mdx) exists to prevent, so getting the _choice of signal_ right is the whole game.
-
-Capture the visual intent **before** writing a single assertion.
-
-### Name the Expected and Forbidden states first
-
-Before measuring anything, write down two states in plain language:
-
-- **Expected** -- the target visual relationship or layout the change is supposed to produce.
-- **Forbidden** -- the previous broken state, or a tempting partial fix that looks closer but still does not satisfy the requirement.
-
-The Forbidden state is what catches false positives. A proxy metric can drift toward Expected while the Forbidden layout is still fully on screen; if you only assert the positive, nothing fails.
-
-### Read the screenshots before the DOM
-
-If `expected.png`, `now.png`, or any reference screenshot exists, inspect **those first** -- before you open the DOM or decide what to select. Describe the diff between them in plain language ("the AI reason should sit _above_ the budget; right now they are side by side"), then derive the deterministic assertions _from that sentence_. Deriving assertions the other way around -- from implementation intuition, or from whatever happens to be easy to query in the DOM -- is precisely how a proxy metric sneaks in.
-
-### Assert the Forbidden state, not just the Expected one
-
-For any known-bad layout, add a **negative assertion**: a check that the Forbidden state is _absent_. Then apply the rule.
-
-<Warning>
-
-If any observed signal matches the old broken state or contradicts the expected screenshot, the verdict is **FAIL** or **INCONCLUSIVE** -- never PASS. A present Forbidden state forces the verdict; a suspicious mismatch signal cannot be waved away to reach a green result.
-
-</Warning>
-
-### A false positive from a convenient proxy
-
-A ReadyCrew triage row showed an AI reason and a budget **side by side**. The fix was to stack the AI reason _above_ the budget. The first attempt only widened the AI-reason text and left the side-by-side layout intact -- yet verification reported PASS, because it checked a proxy:
-
-```json
-{
-  "reasonSpansTriageWidth": true,
-  "reasonConfinedToAiColumn": false,
-  "currentIsSideBySide": true
-}
-```
-
-The first two fields are true, and on their own they _look_ done: the reason now spans the triage width and is no longer boxed into the narrow AI column. But `currentIsSideBySide: true` is the exact state the screenshot was correcting -- the Forbidden state, still present. Widening text inside a side-by-side layout is a partial improvement, not the requested change. The correct verdict was **FAIL**, and the proxy metric hid it.
-
-The contract should have asserted the Expected relationship directly, including the negative check on the Forbidden layout:
-
-```json
-{
-  "aiBudgetSideBySide": false,
-  "aiAboveBudget": true,
-  "sameColumn": true
-}
-```
-
-Read this block as the _required_ contract values. The still-present side-by-side layout measures `aiBudgetSideBySide` as `true`, which fails the required `false` -- the broken state trips the contract instead of slipping past it. This is the same trap as the "The Common Failure This Catches" section above: a lower signal passes while the thing the user actually asked for is still broken.
-
-### End with a diff verdict, not a metric dump
-
-Do not report the raw JSON and stop. Close every visual verification with an explicit diff verdict that ties the numbers back to the two states you named:
-
-```
-Expected layout: AI reason stacked directly above the budget, same column
-Observed layout: AI reason widened but still left of the budget (side by side)
-Still different: yes -- the side-by-side (Forbidden) layout is still present
-Verdict: FAIL
-```
-
-Report **INCONCLUSIVE** when the signals can neither confirm the Expected state nor rule out the Forbidden one -- for example when the selector did not resolve or the screenshot is ambiguous. Report **PASS** only when every Expected assertion holds _and_ every Forbidden assertion is absent.
-
-## Combined Workflow
-
-For UI/CSS changes, the recommended verification workflow is:
-
-1. Make the CSS/layout change
-2. Run `verify-styles.mjs` to extract exact computed values
-3. Capture a screenshot with `headless-check.js` for an informal visual look
-4. If computed styles pass but the screenshot looks wrong, investigate stacking/composition issues
-5. If the screenshot looks right but a computed-style value fails, re-derive the expected value from the original requirement. Update the expectation ONLY if the requirement changed -- never to silence a failing check based on a screenshot impression
-
-<Note>
-
-This two-step approach eliminates both false positives (screenshot looks fine but values are wrong) and false negatives (values look right but visual composition is broken).
-
-</Note>
-
-## Blind Spots
-
-- Font rendering differences across operating systems
-- Sub-pixel rendering variations
-- Animation timing (mid-frame states)
-- Browser-specific quirks not present in the test browser
-- Canvas-rendered content or any surface with no stable DOM bounding rect -- computed-style checks don't apply to `<canvas>` internals, and screenshot comparison is too noisy for anti-aliased or zoomed content. See [Level 6](./level-6-ai-based-verification.mdx).
-
-## When to Use Level 5
-
-| Scenario | Level 5 Appropriate? |
-|----------|---------------------|
-| CSS change not taking effect | Yes |
-| Element not visible despite being in DOM | Yes |
-| Layout spacing looks wrong | Yes |
-| Color or font-size incorrect | Yes |
-| Responsive breakpoint issue | Yes |

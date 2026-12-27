@@ -1,4 +1,4 @@
-# 301 redirects for URLs removed by the doc-category-reorg (issue #245).
+# 301 redirects for URLs of pages that were moved, merged or deleted.
 #
 # Cloudflare Workers static assets (wrangler.toml [assets], no html_handling
 # override -> default "auto-trailing-slash") only normalizes bare paths to
@@ -89,15 +89,15 @@
 /ja/docs/real-world-patterns/deflaking-recipe/ /ja/docs/test-integrity/deflaking-recipe/ 301
 /ja/docs/real-world-patterns/deflaking-recipe /ja/docs/test-integrity/deflaking-recipe/ 301
 
-/docs/real-world-patterns/negative-assertion-fixtures/ /docs/test-integrity/negative-assertion-fixtures/ 301
-/docs/real-world-patterns/negative-assertion-fixtures /docs/test-integrity/negative-assertion-fixtures/ 301
-/ja/docs/real-world-patterns/negative-assertion-fixtures/ /ja/docs/test-integrity/negative-assertion-fixtures/ 301
-/ja/docs/real-world-patterns/negative-assertion-fixtures /ja/docs/test-integrity/negative-assertion-fixtures/ 301
+/docs/real-world-patterns/negative-assertion-fixtures/ /docs/test-integrity/false-greens/ 301
+/docs/real-world-patterns/negative-assertion-fixtures /docs/test-integrity/false-greens/ 301
+/ja/docs/real-world-patterns/negative-assertion-fixtures/ /ja/docs/test-integrity/false-greens/ 301
+/ja/docs/real-world-patterns/negative-assertion-fixtures /ja/docs/test-integrity/false-greens/ 301
 
-/docs/real-world-patterns/crypto-testing/ /docs/test-integrity/crypto-testing/ 301
-/docs/real-world-patterns/crypto-testing /docs/test-integrity/crypto-testing/ 301
-/ja/docs/real-world-patterns/crypto-testing/ /ja/docs/test-integrity/crypto-testing/ 301
-/ja/docs/real-world-patterns/crypto-testing /ja/docs/test-integrity/crypto-testing/ 301
+/docs/real-world-patterns/crypto-testing/ /docs/test-integrity/false-greens/ 301
+/docs/real-world-patterns/crypto-testing /docs/test-integrity/false-greens/ 301
+/ja/docs/real-world-patterns/crypto-testing/ /ja/docs/test-integrity/false-greens/ 301
+/ja/docs/real-world-patterns/crypto-testing /ja/docs/test-integrity/false-greens/ 301
 
 # --- tools-reference/ci-runner-sizing relocated into ci-operations/ ---
 /docs/tools-reference/ci-runner-sizing/ /docs/ci-operations/ci-runner-sizing/ 301
@@ -119,3 +119,79 @@
 /docs/real-world-patterns /docs/overview/source-projects/ 301
 /ja/docs/real-world-patterns/ /ja/docs/overview/source-projects/ 301
 /ja/docs/real-world-patterns /ja/docs/overview/source-projects/ 301
+
+# --- pages merged into others when the guide was condensed ---
+/docs/ci-operations/ai-suite-audit/ /docs/decision-guide/test-lifecycle/ 301
+/docs/ci-operations/ai-suite-audit /docs/decision-guide/test-lifecycle/ 301
+/ja/docs/ci-operations/ai-suite-audit/ /ja/docs/decision-guide/test-lifecycle/ 301
+/ja/docs/ci-operations/ai-suite-audit /ja/docs/decision-guide/test-lifecycle/ 301
+
+/docs/ci-operations/collect-then-fail-gates/ /docs/ci-operations/ci-gate-optimization/ 301
+/docs/ci-operations/collect-then-fail-gates /docs/ci-operations/ci-gate-optimization/ 301
+/ja/docs/ci-operations/collect-then-fail-gates/ /ja/docs/ci-operations/ci-gate-optimization/ 301
+/ja/docs/ci-operations/collect-then-fail-gates /ja/docs/ci-operations/ci-gate-optimization/ 301
+
+/docs/ci-operations/historical-selection-replay/ /docs/ci-operations/change-scoped-verification/ 301
+/docs/ci-operations/historical-selection-replay /docs/ci-operations/change-scoped-verification/ 301
+/ja/docs/ci-operations/historical-selection-replay/ /ja/docs/ci-operations/change-scoped-verification/ 301
+/ja/docs/ci-operations/historical-selection-replay /ja/docs/ci-operations/change-scoped-verification/ 301
+
+/docs/decision-guide/archetype-playbook/ /docs/decision-guide/quick-decision/ 301
+/docs/decision-guide/archetype-playbook /docs/decision-guide/quick-decision/ 301
+/ja/docs/decision-guide/archetype-playbook/ /ja/docs/decision-guide/quick-decision/ 301
+/ja/docs/decision-guide/archetype-playbook /ja/docs/decision-guide/quick-decision/ 301
+
+/docs/decision-guide/common-failure-pattern/ /docs/testing-levels/levels-overview/ 301
+/docs/decision-guide/common-failure-pattern /docs/testing-levels/levels-overview/ 301
+/ja/docs/decision-guide/common-failure-pattern/ /ja/docs/testing-levels/levels-overview/ 301
+/ja/docs/decision-guide/common-failure-pattern /ja/docs/testing-levels/levels-overview/ 301
+
+/docs/decision-guide/duplicate-test-discovery/ /docs/decision-guide/test-lifecycle/ 301
+/docs/decision-guide/duplicate-test-discovery /docs/decision-guide/test-lifecycle/ 301
+/ja/docs/decision-guide/duplicate-test-discovery/ /ja/docs/decision-guide/test-lifecycle/ 301
+/ja/docs/decision-guide/duplicate-test-discovery /ja/docs/decision-guide/test-lifecycle/ 301
+
+/docs/decision-guide/walking-skeleton-e2e/ /docs/decision-guide/external-service-seam/ 301
+/docs/decision-guide/walking-skeleton-e2e /docs/decision-guide/external-service-seam/ 301
+/ja/docs/decision-guide/walking-skeleton-e2e/ /ja/docs/decision-guide/external-service-seam/ 301
+/ja/docs/decision-guide/walking-skeleton-e2e /ja/docs/decision-guide/external-service-seam/ 301
+
+/docs/test-integrity/crypto-testing/ /docs/test-integrity/false-greens/ 301
+/docs/test-integrity/crypto-testing /docs/test-integrity/false-greens/ 301
+/ja/docs/test-integrity/crypto-testing/ /ja/docs/test-integrity/false-greens/ 301
+/ja/docs/test-integrity/crypto-testing /ja/docs/test-integrity/false-greens/ 301
+
+/docs/test-integrity/negative-assertion-fixtures/ /docs/test-integrity/false-greens/ 301
+/docs/test-integrity/negative-assertion-fixtures /docs/test-integrity/false-greens/ 301
+/ja/docs/test-integrity/negative-assertion-fixtures/ /ja/docs/test-integrity/false-greens/ 301
+/ja/docs/test-integrity/negative-assertion-fixtures /ja/docs/test-integrity/false-greens/ 301
+
+/docs/testing-levels/level-1-unit-tests/ /docs/testing-levels/levels-overview/ 301
+/docs/testing-levels/level-1-unit-tests /docs/testing-levels/levels-overview/ 301
+/ja/docs/testing-levels/level-1-unit-tests/ /ja/docs/testing-levels/levels-overview/ 301
+/ja/docs/testing-levels/level-1-unit-tests /ja/docs/testing-levels/levels-overview/ 301
+
+/docs/testing-levels/level-2-dom-tests/ /docs/testing-levels/levels-overview/ 301
+/docs/testing-levels/level-2-dom-tests /docs/testing-levels/levels-overview/ 301
+/ja/docs/testing-levels/level-2-dom-tests/ /ja/docs/testing-levels/levels-overview/ 301
+/ja/docs/testing-levels/level-2-dom-tests /ja/docs/testing-levels/levels-overview/ 301
+
+/docs/testing-levels/level-4-e2e-browser/ /docs/testing-levels/levels-overview/ 301
+/docs/testing-levels/level-4-e2e-browser /docs/testing-levels/levels-overview/ 301
+/ja/docs/testing-levels/level-4-e2e-browser/ /ja/docs/testing-levels/levels-overview/ 301
+/ja/docs/testing-levels/level-4-e2e-browser /ja/docs/testing-levels/levels-overview/ 301
+
+/docs/tool-patterns/playwright-boot-cost/ /docs/tool-patterns/playwright-patterns/ 301
+/docs/tool-patterns/playwright-boot-cost /docs/tool-patterns/playwright-patterns/ 301
+/ja/docs/tool-patterns/playwright-boot-cost/ /ja/docs/tool-patterns/playwright-patterns/ 301
+/ja/docs/tool-patterns/playwright-boot-cost /ja/docs/tool-patterns/playwright-patterns/ 301
+
+/docs/tools-reference/ /docs/testing-levels/levels-overview/ 301
+/docs/tools-reference /docs/testing-levels/levels-overview/ 301
+/ja/docs/tools-reference/ /ja/docs/testing-levels/levels-overview/ 301
+/ja/docs/tools-reference /ja/docs/testing-levels/levels-overview/ 301
+
+/docs/tools-reference/quick-reference/ /docs/testing-levels/levels-overview/ 301
+/docs/tools-reference/quick-reference /docs/testing-levels/levels-overview/ 301
+/ja/docs/tools-reference/quick-reference/ /ja/docs/testing-levels/levels-overview/ 301
+/ja/docs/tools-reference/quick-reference /ja/docs/testing-levels/levels-overview/ 301

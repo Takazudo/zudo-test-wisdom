@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# resolve-preview-url.sh — resolve and verify the Cloudflare Pages preview URL for a PR.
+# resolve-preview-url.sh — resolve and verify the Cloudflare preview URL for a PR.
 #
 # Usage:
 #   ./resolve-preview-url.sh [PR_NUMBER]

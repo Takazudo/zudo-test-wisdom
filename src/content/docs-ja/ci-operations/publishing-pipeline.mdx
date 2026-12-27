@@ -1,354 +1,58 @@
 ---
-title: 公開パイプライン検証
-description: 公開パイプラインは、どの実行ティアも運動させないテストレーンです -- 公開時にしか走らないライフサイクルフックはリリースがそこで失敗するまで腐り、CIと異なるツールチェーンで走るローカルヘビーレーンは構造上盲目です。プラットフォームバイナリのパッケージは、その上にさらに3つの転送レイヤの失敗モードを重ねます。
+title: npm公開まわりのチェック
+description: リリース中に初めて動くフック、インストールが決して失敗しないプラットフォーム別バイナリのパッケージ、そして成功したのにエラーを返す公開。
 sidebar_position: 5
 ---
 
-公開は、取り消しの効かない唯一のパイプライン段階です。赤いチェックも、失敗したデプロイも、壊れたビルドも、いずれもやり直せます。しかしnpmに押し上げられたバージョンは永続的で、途中で死んだ複数パッケージのリリースは、再実行では完全に修復できない状態をレジストリに残します。だからこそ、公開パイプラインはそれ自体を1つのレーンとして検証する価値があります。
+## 公開のときだけ動くフック
 
-このページはそれを2部構成で扱います。前半はパッケージの形に依存せず、何かを公開するあらゆるリポジトリに当てはまります：公開時にしか走らないゲートと、それを手元のヘビーレーンから隠してしまうツールチェーンのギャップです。後半はプラットフォームバイナリを出荷するパッケージという特殊ケースで、そこでは`pack`と動くインストールのあいだに3つの転送レイヤの失敗モードが棲みついています。
+`prepack` と `prepublishOnly` は、どのPRチェックにも属しません。リリースで動くまで誰にも気づかれずに古びていき、リリースは取り消せません。あるリポジトリでは、`prepack` が15個の契約チェックを起動していましたが、どのワークフローもそれを動かしたことがありませんでした。初めて動いたのは3パッケージのリリースの最中で、1つは公開され、2つは公開されませんでした。
 
-監査、引き継ぎ、途中再開の手順は[エージェントによるオンデマンドリリース](./agentic-releases.mdx)を参照。
+- フックの中身を、名前の付いたスクリプトに移します。フックがそれを呼び、PRのジョブも同じものを呼びます。
+- PRのジョブで `pnpm pack --dry-run` を実行します。本物の `prepack` が動くので、綴りを間違えたフックも見つかります。
+- `pack` は `prepublishOnly` を**動かしません**。代わりを務めるCIのステップの隣に、コメントでそう書きます。
 
-## 公開時だけ走るゲートはどのティアも実行しないレーン
+例のリリースが失敗した原因は、npm 10のバグでした。開発者は全員npm 11だったので、ローカルの実行では見つけられませんでした。Node.jsのバージョンは1つのファイルで宣言し、CIには `node-version-file` で読ませます。
 
-[実行ティアモデル](../decision-guide/execution-tiers.mdx)は、テストが走りうる5つの場所を扱います：ローカルの高速パス（T0）、PRゲート（T1）、分離されたe2eスイート（T2）、スケジュール再試験（T3）、そしてローカルヘビーレーン（T4）です。`npm publish`のときにしか走らないライフサイクルフックは、その5つすべての外側にあります。`prepack`、`prepublishOnly`、そしてその仲間たちは、リリース経路の上でだけ発火し、他のどこでも発火しません。だから、リリースとリリースのあいだ、それらを運動させるものは何もありません。それらは静かに腐り、そして腐りは、それが最も高くつく瞬間に表面化します。
+## プラットフォーム別のバイナリを持つパッケージ
 
-この形は見落としやすいものです。フックがゲートのように見えるからです。あるリポジトリでは、パッケージの`prepack`が15個の`check-*.mjs`契約ガードとコード生成のドリフトチェックを連ねていました -- どう測っても本格的な検証スイートです。すべてのワークフローファイルとローカルヘビーレーンをその15個のスクリプト名でgrepした結果は、**ヒット0件**でした。それらの初めての実行は、自律的なリリーススクリプトが駆動する3パッケージのロックステップ公開の中でした：v5.6.1は途中で死に、1つのパッケージはすでにnpm上にあり、残る2つは取り残されました。その位置で腐ったチェックが赤くするのは、PRではなく**リリース**です。
+CLIはよく、1つのメインパッケージと、`optionalDependencies` に並べたプラットフォーム別のパッケージとして出荷されます。「optional」とは、npmが失敗したものを飛ばし、**終了コード0で終わる**という意味です。つまり、greenのインストールは何も証明しません。その裏に、3つの失敗が隠れています：
 
-<Warning>
+### tarballがまだ届いていない
 
-「packやpublishのチェックを足そう」は、npmライブラリのリポジトリに対する定石であり、良い助言です。その助言が語らないのは、いま足したそのチェックが、何も実行しない唯一のレーンに住むことになるという点です。一度も実行されたことのないゲートは、ゲートではありません -- 唯一のトリガーが次のリリースであるような、テストされていないスクリプトです。
-
-</Warning>
-
-### 定義は1つ、呼び出し口は2つ
-
-ルールはこうです：**公開時にしか走らないライフサイクルフックは、同じスクリプトを別の名前で呼び出すCIジョブを必ず持たなければならない。** フックのコマンドをワークフローにコピーしてはいけません -- それは2つ目の定義であり、1つ目から自由に乖離していきます。フックの中身を1つの名前付きスクリプトに抽出し、フックはそこへ委譲させ、PRジョブからは同じスクリプトを呼びます。
-
-```json
-{
-  "scripts": {
-    "check:prepack-contract": "node scripts/check-prepack-contract.mjs",
-    "prepack": "pnpm run check:prepack-contract"
-  }
-}
-```
-
-これでリリース経路とPRゲートは、1つの定義に対する2つの呼び出し口になりました。`check-prepack-contract.mjs`に足したガードは、次のリリースではなく次のPRで運動させられ、フックがCIの走らせないステップを黙って獲得することもできなくなります。
-
-### 本物のライフサイクル経路をすべてのPRで走らせる
-
-名前付きスクリプトを呼ぶことは、そのスクリプトが動くことを証明します。*フック*が動くことは証明しません -- `prepack`というキーのタイポ、発火するフックの集合が異なるパッケージマネージャ、スクリプトを含めていない`files`フィールド、どれもリリース経路を壊す一方で、直接呼び出しは緑のままです。実際のライフサイクル経路が実行されるよう、CIでpackを走らせます：
-
-```yaml
-# .github/workflows/pr.yml (excerpt) -- the publish-only gates, pulled into T1.
-jobs:
-  publish-gates:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          # One declaration of the toolchain major, read by CI and local dev alike.
-          node-version-file: .nvmrc
-      - run: pnpm install --frozen-lockfile
-
-      # 1. The named script the prepack hook delegates to -- the direct call.
-      - run: pnpm run check:prepack-contract
-
-      # 2. The real lifecycle path: `pack` fires `prepack`, so a green here
-      #    proves the hook itself, not a re-implementation of it.
-      - run: pnpm pack --dry-run
-
-      # 3. `prepublishOnly` is NOT fired by pack -- its commands are mapped to
-      #    CI steps explicitly. Keep these in sync with the hook.
-      - run: pnpm build
-      - run: pnpm test
-```
-
-`pnpm pack --dry-run`（あるいは`npm pack --dry-run`）は、レジストリが受け取ることになるtarballを組み立てて、捨てます。コストは数秒、レジストリの資格情報は不要で、そして`prepack`を本物として発火させます。
-
-### `prepublishOnly`はpackでは発火しない
-
-2つのフックは対称ではなく、この非対称性こそ見落とされる部分です：
-
-| フック | `pack`で発火 | `publish`で発火 | PRジョブでどう覆うか |
-|---|---|---|---|
-| `prepack` | する | する | CIでの`pack --dry-run`が本物として走らせる |
-| `prepublishOnly` | **しない** | する | 到達するライフサイクル経路がない -- コマンドを手でCIステップに対応づけ、その対応を書き残す |
-
-したがって、packベースのPRジョブが覆うのは`prepack`だけです。`prepublishOnly`が`pnpm build && pnpm test`なら、PRゲートはおそらく両方をすでに走らせているでしょう -- そして、その「おそらく」こそが失敗そのものです。フックの代役を務めるステップ（上の3番）の隣にコメントとして対応関係をワークフローへ書き込み、次に`prepublishOnly`へコマンドを足す人が、そのCI側の対応物をどこに置くべきか見えるようにします。
-
-## ローカルヘビーレーンはCIのランタイムで走らなければならない
-
-同じ事故のもう一方の半分が、なぜ誰もこれを予見できなかったのかを説明します。当該リポジトリはCIの**21箇所**で`node-version: 22`をピン留めする一方、ローカルのNodeバージョンはどこにも宣言していませんでした -- `.nvmrc`も、`.node-version`も、ルートの`engines`もなし。ローカル開発はNode 24とnpm 11で走っていました。リリースを殺した挙動は、npm 11で修正済みのnpm 10のバグでした。
-
-つまり[T4のローカルヘビーレーン](../decision-guide/execution-tiers.mdx)は、後にリリース経路で失敗することになるのとまったく同じスイートを走らせ、そして通っていたのです -- **運が良かったからではなく、構造上そうなるからです**。それは、そのバグが存在しないツールチェーンを実行していました。ローカルで何回再実行しようとこれを表面化させることはできず、同じ盲目さは、他のランタイム依存な事柄すべてに及びます。
-
-<Danger>
-
-CIと異なるメジャーのツールチェーンで走るローカルヘビーレーンは、ランタイム依存の挙動に対して**構造上**盲目です。それはコードを証明するのであって、環境を証明しません。Node 24上の緑のレーンは、Node 22にピン留めされたCIのレグについて何も語らず、そのギャップは両側から見えません：どちらのレーンも緑で、どちらもその緑をどのランタイムが生んだのかを報告しないからです。
-
-</Danger>
-
-構造的な直し方は安上がりです -- バージョンを一度だけ宣言し、両側にそれを読ませます：
-
-```yaml
-# Before: every workflow pins its own number, and nothing declares the local one.
-- uses: actions/setup-node@v4
-  with:
-    node-version: 22
-
-# After: .nvmrc at the repo root holds the major; nvm and setup-node both read
-# it, so the two sides cannot silently diverge.
-- uses: actions/setup-node@v4
-  with:
-    node-version-file: .nvmrc
-```
-
-これを見た目の問題ではなく構造の問題にしているのは、その数です。21箇所のピン留めがあると、数字を手で揃え続けるのは負け戦であり、新しく足されたワークフローは黙ってその慣習から外れます。`node-version-file`なら、新しいワークフローが乖離を持ち込むことはできず、メジャーの引き上げは、CIとローカル開発を一緒に動かす1回の編集で済みます。
-
-<Note>
-
-これは[重いテストの判断ルール](../decision-guide/heavy-test-decision.mdx)にある**バーンインが証明するのは決定性であってCIでの実行可能性ではない**と隣接しつつ、別物です。あちらはテストの*フレイクさ*が環境によって異なるという話です -- 手元での繰り返しは、そのテストがCI上で安定していることを証明できません。こちらは*ツールチェーンそのもの*が異なるという話です：テスト対象のコードが別の経路を通るのであり、繰り返しをいくら重ねても、手元のランタイムが通る経路は変わりません。
-
-</Note>
-
-## プラットフォームバイナリという特殊ケース
-
-esbuild流に出荷されたCLI -- ユーザーがインストールする1つのメタパッケージと、`optionalDependencies`経由で解決される一連のプラットフォーム別バイナリパッケージ -- には、PRゲートも夜間のレジストリドリフトネットも見られない検証サーフェスがあります：**公開パイプラインそのもの**です。PRゲートはlockfileからインストールするため、生きたレジストリに対して解決を行いません。[夜間ドリフトネット](./scheduled-re-exam.mdx)はレジストリに対して解決を行いますが、1日1回、1つのプラットフォーム上で走り、そしてインストールとビルドを運動させるだけです。両者の間には検証されないギャップ -- `pack`、`publish`、CDNの伝播 -- が横たわり、そこに3つの異なる失敗モードが棲みつきます。それぞれが静かで、それぞれが特定のプロジェクトの性質ではなく、npmレジストリとクライアントの性質です。
-
-このページの残りは、その3つの失敗モードと、それぞれを塞ぐ公開時ゲートを解説します。パターンは標準的なもの（esbuild、swc、Biome、Turborepoはいずれもこの方式でバイナリを出荷します）なので、これらのゲートはnpm経由でプラットフォームバイナリを配布するあらゆるプロジェクトに一般化できます。
-
-## パッケージの形
-
-このレイアウトは、ユーザーがインストールする単一のメタパッケージ（`my-cli`）に加えて、ターゲットトリプルごとに1つのパッケージ（`my-cli-linux-x64-gnu`、`my-cli-darwin-arm64`、`my-cli-win32-x64-msvc`など）で構成されます。各プラットフォームパッケージは、そのトリプル向けにビルド済みのバイナリだけを持ちます。メタパッケージはすべてのプラットフォームパッケージを`optionalDependencies`に列挙し、インストール時にnpmは`os`/`cpu`フィールドが現在のマシンに一致するエントリだけを解決します -- そのため、LinuxユーザーはLinuxバイナリだけをダウンロードし、それ以外は何もダウンロードしません。
-
-**optional（任意）** という語が、まさに問題そのものです。`optionalDependency`に対するnpmのセマンティクスは「できるならインストールする；何か問題が起きたらスキップして成功終了する」です。それは、パッケージが本当にこのプラットフォームに該当しない場合にはまさに望ましい挙動であり -- そして、あらゆる*配布*バグを**静かな**ものに変えてしまう、まさにその挙動でもあります。ダウンロードに失敗したtarball、誤ったモードで出荷されたバイナリ、中途半端に公開されたバージョン -- これらのどれも`npm install`を失敗させません。すべてがバイナリを静かに欠落させたり使用不能にしたまま`0`で終了させ、失敗は後になって、それを引き起こしたパイプラインから遠く離れた、ユーザーの最初の実行時に表面化します。
-
-<Warning>
-
-「optional = 失敗時にスキップ可能」ということは、インストールステップは決してゲートになり得ないという意味です。メタパッケージに対する緑の`npm install`は、メタデータが解決したことを証明するのであって、バイナリが到着して動くことを証明するのではありません。以下のゲートがすべて存在するのは、真っ先に手を伸ばしたくなる1つのシグナル -- インストールの終了コード -- が、これらのバグに対して構造的に盲目だからです。
-
-</Warning>
-
-## 失敗モード1：伝播していないtarballでの静かなスキップ
-
-レジストリの**メタデータ**は、大きなバイナリ**tarball**よりも速くCDNを通じて伝播します。プラットフォーム別のtarballが約78 MBあるプロジェクトでは、バージョンメタデータは公開から数秒で解決可能になる一方、tarball自体はまだCDNエッジ間で複製中です。その窓の中では、`optionalDependency`を解決した後にtarballの取得に失敗したクライアントは、npmの「optional = スキップ可能」パスに落ちます：`npm install`は`0`で終了し、バイナリは単に欠落し、ユーザーの最初の実行が実行時に失敗します -- パイプライン側からは緑に見える壊れたリリースです。
-
-メタパッケージをインストールするだけの公開後スモークテストは、tarballが実際に取得可能になるまでここでは何も証明せず、たとえ取得可能になっても*ランナー自身の*プラットフォームしか証明しません。ゲートは、リリースを良好と宣言する前に、**すべての**プラットフォームパッケージについて実際のtarball取得を強制することです：
-
-`npm pack --dry-run <platform-pkg>@<dist-tag>`は、単なるメタデータ解決ではなく本物のtarballダウンロードを強制するため、tarballが伝播するまで失敗します。これを、スモークランナーのアーキだけでなくすべてのプラットフォームパッケージについて、バックオフ付きでポーリングし、公開ジョブとクリーンルームスモークインストールの*間*に配置します：
-
-```yaml
-# .github/workflows/release.yml (excerpt) -- runs AFTER the publish job and
-# BEFORE the clean-room smoke install, gating on real tarball fetchability.
-on:
-  workflow_dispatch:
-    inputs:
-      dist_tag:
-        description: "npm dist-tag to verify and smoke-test (e.g. latest, next)"
-        required: true
-        type: string
-  workflow_call:
-    inputs:
-      dist_tag:
-        required: true
-        type: string
-
-jobs:
-  publish:
-    # ...publishes every platform package + the meta package under dist-tag
-    # ${{ inputs.dist_tag }} (see the workflow_dispatch/workflow_call inputs above)
-
-  wait-for-propagation:
-    needs: publish
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # Probe EVERY platform package, not just the smoke runner's arch.
-      # `npm pack --dry-run` forces a real tarball fetch -- metadata resolving
-      # is not enough; the ~78 MB tarball itself must be downloadable.
-      - name: Wait for every platform tarball to propagate
-        run: |
-          # ${{ inputs.dist_tag }} is this workflow's own workflow_dispatch/
-          # workflow_call input (declared in the `on:` block above) -- the
-          # same tag the publish job just pushed to the registry.
-          TAG="${{ inputs.dist_tag }}"
-          for pkg in \
-            my-cli-linux-x64-gnu \
-            my-cli-darwin-x64 \
-            my-cli-darwin-arm64 \
-            my-cli-win32-x64-msvc; do
-            for attempt in $(seq 1 30); do
-              if npm pack --dry-run "${pkg}@${TAG}" >/dev/null 2>&1; then
-                echo "ok: ${pkg} tarball is fetchable"
-                break
-              fi
-              if [[ "$attempt" == 30 ]]; then
-                echo "::error::${pkg}@${TAG} tarball never propagated after 30 attempts"
-                exit 1
-              fi
-              sleep $(( attempt < 10 ? attempt * 5 : 60 ))
-            done
-          done
-
-  smoke-clean-room:
-    needs: wait-for-propagation
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    # ...npx create-my-cli@<tag> in a temp dir, build, assert output
-```
-
-<Danger>
-
-ランナー自身のアーキだけをプローブするのは、直っているように見えて直っていない罠です。`ubuntu-latest`上のリリースジョブが`my-cli-linux-x64-gnu`だけをプローブすると、darwinとwin32のユーザーには毎回検証されていないtarballが出荷されます -- 彼らの伝播窓は一度も観測されません。ゲートは、公開するすべてのプラットフォームトリプルをループしなければなりません。さもなければ、それは全プラットフォーム向けゲートの衣装をまとった1プラットフォーム向けゲートにすぎません。
-
-</Danger>
-
-## 失敗モード2：packが実行ビットを剥ぎ取る
-
-**pnpm 9.xで観測された挙動です** -- ピン留めしているバージョンに対して再検証してください。これはnpmエコシステムの文書化された不変の保証ではなく、pnpm自身のパッキング挙動だからです：`pnpm pack`はファイルモードを`0644`に正規化し、出荷されるバイナリから`0755`の実行ビットを静かに剥ぎ取ります。インストールは成功し、ファイルはディスクに着地し、そしてそれを起動しようとすると`EACCES`で失敗します -- またしても緑のパイプライン、またしても実行時のみの失敗です。ここには2つのゲートがあり、それらは協調して働きます。
-
-第一に、**プラットフォームパッケージは`npm publish`で公開する**こと。これはソースのファイルモードを保持します。`pnpm`は、その`workspace:*`書き換えを実際に必要とするパッケージのために取っておきます。プラットフォームパッケージはビルド済みバイナリを1つ持つだけでworkspaceプロトコル依存を持たないため、`pnpm publish`から得るものは何もなく、それに実行ビットを失うだけです。
-
-第二に、公開する*前に*パックされたtarball内のモードをアサートし、その制約が、最後にリリーススクリプトを触った人の記憶ではなくCIによって強制されるようにします：
+レジストリは、公開から数秒で新しいバージョンを表示します。一方、大きなtarballはまだCDNに行き渡っていません。この間、利用者のインストールにはバイナリが入りません。ランナー用のものだけでなく、**すべての**プラットフォームのパッケージがダウンロードできるまで待ち、その後でインストールをテストします：
 
 ```bash
-# CI gate: binary must be 0755 (493 decimal) inside the tarball
-MODE=$(cd "$pkg_dir" && npm pack --dry-run --json 2>/dev/null \
-  | jq -r --arg b "$BIN_NAME" '.[] | .files[] | select(.path == $b) | .mode')
-if [[ "$MODE" != "493" ]]; then
-  echo "::error::${pkg_dir}: binary mode is '${MODE}', expected 493 (0755). Was pnpm publish used instead of npm publish?"
-  exit 1
-fi
+for pkg in my-cli-linux-x64-gnu my-cli-darwin-arm64 my-cli-win32-x64-msvc; do
+  for attempt in $(seq 1 30); do
+    npm pack --dry-run "$pkg@$VERSION" >/dev/null 2>&1 && continue 2
+    sleep 10
+  done
+  echo "::error::$pkg@$VERSION cannot be downloaded"; exit 1
+done
 ```
 
-`493`は`0755`を10進で表したもの -- `npm pack --json`が報告するモードです。このゲートは、**Windows向けのものを除く**すべてのプラットフォームパッケージに対して実行します：実行ビットはWindowsでは意味を持たず、tarはそこで異なる値を報告することがあるため、win32パッケージに`493`をアサートすると、問題でないもののためにゲートが失敗してしまいます。
+### バイナリに実行権限がない
 
-<Tip>
-
-公開前アサーションの価値は、それが*将来のリグレッションに対して大声で*失敗することにあります。もし誰かが後になってリリーススクリプトを`pnpm publish`に戻したら -- 一貫性のためであれ、コピペであれ -- モードゲートは何もレジストリに届く前に赤くなり、エラーメッセージが正確な原因を名指しします。メンテナの頭の中にしか存在しない慣習は、リファクタリング1回で失われます。CIゲートはそうではありません。
-
-</Tip>
-
-### アーティファクト転送：実際に起動される実行ファイルをテストする
-
-tarballゲートが覆うのは1つの境界だけです。ジョブをまたぐパイプラインはさらにいくつもの境界を越え、そのそれぞれが同じバイナリの異なる性質を変えることがあります：
-
-`built output -> uploaded artifact -> downloaded input -> staged package -> installed package -> actual spawn target`
-
-この連鎖の上では、4つのものを区別してください。**バイト列**はダイジェストが証明するもので、ダイジェストはモードについて何も語りません。**ファイルシステムのメタデータ** -- つまりモード -- は、転送がバイトに一切触れずに変えてしまえるものです。**ステージされたリファレンス実行ファイル**は、検証側が自分のために用意するコピーで、たとえば出力の比較に使います。**インストールされたコンシューマー実行ファイル**は、パッケージマネージャーがユーザーのためにディスクに置いたものです。ダイジェストの一致、`0`で終了したインストール、*どれか*のコピーに対して成功した`chmod` -- これらは後ろの2つについて何も確立しません。
-
-モードが失われるのは転送の場面です。GitHubの`upload-artifact`は、通常のアーカイブ型アーティファクトの経路について[パーミッションの喪失](https://github.com/actions/upload-artifact#permission-loss)を文書化しています：ファイルは実行ビットを失った状態（`0644`）で戻ってきます。これは実際に使っているアクションのバージョンとアーカイブ設定に照らして再確認してください。その経路についての観測であって、あらゆる転送方式の性質ではありません。
-
-**発端のインシデント：[zudo-front-builder PR #4204](https://github.com/Takazudo/zudo-front-builder/pull/4204)、2026-10-13。** パック済みCSS APIのスモークヘルパー（[修正前](https://github.com/Takazudo/zudo-front-builder/blob/7112d0e3d6fed2d885ae006d4671070be2def519/scripts/smoke-css-api-packed.sh)、[修正後](https://github.com/Takazudo/zudo-front-builder/blob/cb95ad41a8e995a4e136dc198040965bc1a21df0/scripts/smoke-css-api-packed.sh)）は、ダウンロードしたCLIをプラットフォームパッケージのステージングパスにコピーし、そのコピーを`0755`にchmodしていました -- しかし`ZFB_CSS_API_CLI`は元のダウンロード入力を指したままでした。PRのインシデント台帳には、そのモード`0644`のパスでの`EACCES`が記録されており、修正前後のソースもこの食い違いを独立に裏付けています。修正はヘルパーがステージ済みのCLIを起動するようにしたもので、ネイティブコンパイラの入力は変わっていません。証拠の範囲：これはソースとホステッド実行の結果（[以前のスキャフォールド実行](https://github.com/Takazudo/zudo-front-builder/actions/runs/38409697155/job/115344426604)、および2026-10-13の確認時点で成功していた[修正後のワークフロー](https://github.com/Takazudo/zudo-front-builder/actions/runs/38413305311)）に基づいています。クリーンルームスイートをローカルで実行してはおらず、保持されたプラットフォームアーティファクトの再生もしていません。スキャフォールドのワークフローが緑であることは、PR #4204全体が緑だという主張ではありません -- 別のヘルスワークフローは、依然としてCargo.lockの来歴を拒否しています。
-
-ここから3つのルールが導かれます：
-
-- **モードを保持するか、意図して復元する。** モードを保つ転送（アップロード前にtarで固め、ダウンロード後に展開する）を使うか、期待どおりの入力であることを*検証した後で*、信頼できるステージング境界で必要なモードを復元します -- 検証はたとえばダイジェストのチェックです。ダウンロードが渡してきたものを何であれ一律に`chmod`してはいけません。
-- **修復ではなく、起動対象をアサートする。** 起動の時点で、解決された起動パス、そのモード、その入力の同一性を記録します -- [プロセス起動の入力ルール](../test-integrity/deflaking-recipe.mdx#3つのルール-ルール1-—-「flaky」は診断ではない。まだ診断できていないことの告白である。-プロセスを起動するテストにおける「入力」とは何か)が求めるのと同じ一覧です。コマンドが元のパスを指したままなら、ステージ済みコピーへの修復は何の意味も持ちません。
-- **コンシューマーパッケージのアサーションは分けておく。** インストールされたパッケージは、インストールされたままの状態でアサートします。その受け入れテストの中で`chmod`してはいけません -- それはテストが捕まえるために存在するパッケージング欠陥そのものを覆い隠します。パリティチェックを通ったステージ済みリファレンスCLIは、インストールされたパッケージの実行ファイルが健全である証拠にはなりません。
-
-安価なネガティブフィクスチャは、ヘルパーの本物のエントリーポイントで走らせます：入ってくるリファレンスCLIはバイト単位で同一だが`0644`、ステージ済みコピーは実行可能になり、ヘルパーは実際にそのステージ済みコピーを起動しなければなりません。フィクスチャのCLIは自分の起動パスを出力するので、「コピーAをchmodして、元のBを起動する」は起動そのものの段階で失敗します -- そして、ダウンロードの方をchmodして「直す」ヘルパーも失敗します。意図的に壊したインストール済みバイナリは、依然として拒否されなければなりません：
+`pnpm pack` と `pnpm publish` は、`bin` と `publishConfig.executableFiles` にあるもの以外のすべてのファイルを `0644` で書き込みます。npmは元のファイルのモードを保ちます。バイナリを一覧に載せ、公開の前に結果を確認します。`493` は `0755` の10進表記です：
 
 ```bash
-#!/usr/bin/env bash
-# Negative fixture for a staging helper, plus a separate consumer-contract check.
-# Unix runners only: on Windows, mode bits do not mean the same thing.
-set -euo pipefail
-case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) echo "skip: Unix-mode check"; exit 0 ;; esac
-
-fail() { echo "::error::$*" >&2; exit 1; }
-file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; } # GNU || BSD/macOS
-sha256_of() {
-  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
-}
-
-# --- helper under test (normally sourced from scripts/) ----------------------
-stage_reference_cli() { # <downloaded-input> <staging-dir> <expected-sha256>
-  local incoming=$1 stage=$2 expected=$3
-  mkdir -p "$stage"
-  cp "$incoming" "$stage/cli"
-  [[ "$(sha256_of "$stage/cli")" == "$expected" ]] || fail "unexpected input: $incoming"
-  chmod 0755 "$stage/cli" # trusted boundary: validated bytes, our own copy
-  REF_CLI="$stage/cli"    # the defect: leaving this pointed at "$incoming"
-  echo "ref-cli path=$REF_CLI mode=$(file_mode "$REF_CLI") sha256=$expected" >&2
-}
-run_reference_cli() { "$REF_CLI" "$@"; }
-
-# --- consumer contract: asserts the installed file as installed, never chmods --
-assert_installed_executable() { # <installed-binary>
-  [[ -x "$1" ]] || { echo "not executable: $1 (mode $(file_mode "$1"))" >&2; return 1; }
-}
-
-# --- fixture ---------------------------------------------------------------
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-printf '#!/bin/sh\necho "$0"\n' >"$work/incoming-cli" # reports its launch path
-chmod 0644 "$work/incoming-cli"                       # as the download hands it over
-expected=$(sha256_of "$work/incoming-cli")            # mode is not part of the bytes
-
-stage_reference_cli "$work/incoming-cli" "$work/stage" "$expected"
-[[ "$(file_mode "$work/incoming-cli")" == 644 ]] || fail "helper chmodded the download"
-launched=$(run_reference_cli) || fail "spawn failed: $REF_CLI"
-[[ "$launched" == "$work/stage/cli" ]] || fail "launched $launched, not the staged copy"
-
-pkg_bin="$work/node_modules/my-cli-linux-x64-gnu/bin/my-cli"
-mkdir -p "$(dirname "$pkg_bin")"
-cp "$work/incoming-cli" "$pkg_bin" && chmod 0644 "$pkg_bin" # a mis-packed binary
-if assert_installed_executable "$pkg_bin"; then
-  fail "a 0644 installed binary passed the consumer contract"
-fi
-echo "ok: staged target launched; broken installed binary still rejected"
+npm pack --dry-run --json --ignore-scripts \
+  | jq -e --arg f "$BIN" '.[0].files[] | select(.path == $f) | .mode == 493'
 ```
 
-`stat`はプラットフォームによって異なります -- GNUは`-c %a`、BSD/macOSは`-f %Lp`を取ります -- そのためのフォールバックです。tarballゲートと同じく、Windowsではこれらのunixモードのアサーションをスキップしてください。モードがそこでは持たない意味をアサートすべきではありません。
+`--ignore-scripts` は、`prepack` の出力がJSONに混ざるのを防ぎます。このチェックが読むのは、npmが詰める内容です。pnpmで公開するなら、`pnpm pack` のtarballを `tar tvzf` で確認します。Windows用のパッケージでは、このチェックを省きます。
 
-このフィクスチャは安価な部分であって、エンドツーエンドのカバレッジを置き換えるものでも、新しいリリースゲートを正当化するものでもありません。エンドツーエンドのカバレッジは既存のホステッドなアーティファクト受け渡し／パック済みコンシューマーのレーンに任せ、ネイティブのマトリクスは関連するネイティブ入力が変わったときにだけ再ビルドします -- [変更スコープの検証](./change-scoped-verification.mdx#実際の入力を特定する)に従ってください。#4204のような検証側だけの修復は、そうした変更には当たりません。
+`actions/upload-artifact` も実行権限を落とします。ジョブの間で受け渡すバイナリは、先にtarファイルに入れます。テストがバイナリをコピーして権限を直すときは、元のファイルではなくコピーを起動していることを確かめます。インストール済みのパッケージには決して `chmod` しないでください。テストが見つけるべき欠陥を隠してしまいます。
 
-## 失敗モード3：ダブルPUTのACKロストレース
+### 公開は成功したのにエラーになる
 
-npmのpublishはHTTP PUTであり、ネットワークの瞬断は、レジストリがすでにバージョンを保存した後に成功**ACK**を失わせることがあります。クライアントは、確認応答が得られないのを見てPUTをリトライします -- そしてそのリトライは`403 ... cannot publish over the previously published versions`（`EPUBLISHCONFLICT`）を受け取ります。publishは*成功していた*のに、*失敗したように見える*だけなのです。`set -e`の下では、複数パッケージのリリースはリスト途中で死にます -- 9個中7個のパッケージを公開し、8個目でこの幻のコンフリクトに当たり、ジョブが中断します。さらに悪いことに、それは単純に再実行できません：すでに公開済みのパッケージは2回目の試行でどれも403を返すため、リスト全体を素朴にリトライすると即座に失敗します。
+アップロードの後で接続が切れると、npmはパッケージをもう一度送り、`cannot publish over the previously published versions` を受け取ります。そこで止まるスクリプトは、残りのパッケージを公開しないまま終わり、2回目の実行は1つ目のパッケージで止まります。
 
-公開スクリプト内の2つのゲートがこれを直し、どちらもパッケージごとに置くべきものです：
+- パッケージは1つずつ公開します。プラットフォーム別のものを先に、メインを最後にします。
+- 毎回、先に `npm view <name>@<version>` で確認し、すでにあれば飛ばします。
+- エラーの後でもう一度確認します。そのバージョンがあれば、先へ進みます。照合するのは正確なメッセージです。ただの `403` は、権限不足のこともあります。
 
-- **冪等（idempotent）。** パッケージを公開する前に、`npm view <name>@<version>`がすでに解決するかどうかをチェックし、解決するならスキップします。これにより、途中まで完了したリリースが最後まで再実行可能になります -- 2回目の実行はすでに着地したパッケージを通り過ぎ、残りを終わらせます。
-- **コンフリクト耐性（conflict-tolerant）。** 公開が失敗したとき、*特定の*コンフリクトエラーテキストを照合し（加えて、そのバージョンが本当に上がっているかを確認するための、失敗後のバックオフ付きレジストリ再チェック）、その1つのケースだけをスキップとして許容します。それ以外のすべて -- 認証エラー、バリデーションエラー、本物のハードなネットワーク障害 -- では厳格に失敗します。裸の`403`/`E403`を照合するのは広すぎます。本物の権限失敗を飲み込んでしまいます。
+## 公開の後
 
-```bash
-is_publish_conflict() {
-  printf '%s' "$1" | grep -qiE 'cannot publish over the previously published versions|EPUBLISHCONFLICT'
-}
-# per package: precheck registry → publish → on failure, is_publish_conflict OR
-# registry recheck (N attempts, backoff) → tolerate as skip; anything else → fail
-```
-
-リスト途中のコンフリクトが残りのリリースを中断させることが決してないよう、**1回の呼び出しにつき1パッケージ**を公開します。冪等な事前チェックと組み合わせることで、公開全体が、単一の幻の403で立ち往生しかねない1つの脆いシーケンスではなく、独立して再実行可能なステップの集合になります。
-
-<Warning>
-
-これはテストではありません -- 公開スクリプトの堅牢性という性質です。夜間ドリフトネットはレジストリに対してインストールとビルドを運動させますが、ACKロストレースを観測することは決してできません。なぜならそのレースは、まだ何もインストール可能になる前の*公開ステップの内部で*起きるからです。どれほど消費者側でテストしても、そこには届きません。ゲートは公開する側に置かなければなりません。
-
-</Warning>
-
-## これらがティアモデルのどこに収まるか
-
-このページの前半と後半では、答えが違います。その違いは、はっきり述べておく価値があります。
-
-公開時だけ走るライフサイクルゲートにティアがないのは、それが間違った場所にあるからです。そして手当ては、そのためのティアを発明することではなく、それを動かすことです。`check:prepack-contract`がすべてのPRで走るようになれば、それはリリース時にも発火する普通のT1チェックになります -- 「公開時だけ」ではなくなり、ティアのないレーンは消えます。
-
-上で見た3つの転送レイヤの失敗モードは、そのようには動かせません。tarballの伝播も、パックされたアーカイブ内のファイルモードも、失われた公開ACKも、観測すべき本物のリリースが存在するより前には存在しないため、これらはその場に留まります。これらは**リリースパイプラインゲート**です：公開のたびに1回実行され、バグがさもなくば出荷されるまさにその瞬間に、警告するか、ブロックします。そのため、これらは[夜間のレジストリドリフトネット](./scheduled-re-exam.mdx)とは別種のものです。ドリフトネットはスケジュールで、1つのプラットフォーム上で走り、インストールとビルドを運動させます。ドリフトネットはこれらのゲートのスケジュール版のいとこです -- それは最終的に、1つのアーキ上でレジストリ側のリグレッションを捕まえます。これらのゲートは*公開側の*リグレッションを、即座に、すべてのプラットフォームにわたって捕まえます。失敗モード3はこの境界を具体的にします：ドリフトネットはACKロストレースをそもそも見ることが構造的にできません。なぜならその失敗は、インストールできる何かが存在するより前の、公開ステップの内部で起きるからです。
-
-公開後のクリーンルームスモーク -- 真新しい一時ディレクトリでの`npx create-my-cli@<tag>`、スキャフォールドのビルド、出力のアサート -- は、さらに3つ目の位置に収まります。それは**ゲートではなく警告ガード**です：それが走る頃には公開はすでに起きているため、それは不良リリースを*防ぐ*ことはできず、すでに出荷されたものを検知できるだけです。その失敗を、ドリフトネットが使うのと同じ[ワークフローごとに1つのトラッキングIssue](./scheduled-re-exam.mdx)パターンに配線し、壊れたリリースがちょうど1つのトラッキングIssueを開き、次のリリースが緑になったらそれをクローズするようにします。
-
-<Info>
-
-3つの位置を時間軸上の並びとして読んでください。公開前ゲート（モード2、モード3）はレジストリに触れる*前に*ブロックします。伝播ポール（モード1）は公開とスモークインストールの*間で*ブロックします。クリーンルームスモークはリリースが生きた*後に警告します*。それぞれが他のゲートには覆えない窓をカバーし、そのどれもインストールの終了コードではありません -- このパッケージの形にとって、それは3つすべてに対して盲目なのですから。
-
-</Info>
+公開したバージョンを、すべてのOSで空のフォルダーにインストールして動かします。このチェックに悪いリリースを止める力はもうないので、[Issueを1つ](./scheduled-re-exam.mdx)開かせます。途中で止まったリリースの続け方は、[エージェントが行うリリース](./agentic-releases.mdx)にあります。

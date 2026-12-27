@@ -1,7 +1,7 @@
 import { defineConfig } from "zfb/config";
 import { zudoDoc } from "@takazudo/zudo-doc/config";
 
-// zudo-doc v17 single-entry config. `zudoDoc()` shallow-merges these fields over
+// zudo-doc single-entry config. `zudoDoc()` shallow-merges these fields over
 // the package defaults and returns a complete ZfbConfig (framework, zudo-wind,
 // collections, plugins, markdown, package-owned routes are all supplied
 // internally — the host sets only what differs from the defaults). Fields left
@@ -38,7 +38,7 @@ export default defineConfig(
     // 4.4.x added `home.wide`, so the package-owned routes are used again.
     home: {
       wide: true,
-      introMarkdown: `zudo-test-wisdom is Takazudo's frontend testing strategy guide for AI coding agents and the developers who review their work. It collects practical lessons from real projects to help you decide what to test and how to verify a change.
+      introMarkdown: `zudo-test-wisdom is Takazudo's frontend testing strategy guide for AI coding agents and the developers who review their work. It helps you decide what to test, how to verify a change, and when a green result proves nothing. It leaves out what an agent already knows.
 
 The guide covers six testing levels, from unit tests to AI-based visual verification as a last resort. Use the decision guide to choose the level a change needs, and the test integrity articles to spot flaky tests, false greens, and tests that merely agree with the implementation.
 
@@ -55,11 +55,11 @@ Install the \`test-wisdom\` Claude Code skill from this repository with \`pnpm s
         dir: "src/content/docs-ja",
         description:
           "AIエージェントと開発者に向けた、Takazudoのフロントエンドテスト戦略ガイド",
-        introMarkdown: `zudo-test-wisdomは、Takazudoがまとめたフロントエンドのテスト戦略ガイドです。AIコーディングエージェントと、その成果をレビューする開発者に向けて、実際のプロジェクトで得た知見をもとに、何をテストし、変更をどう検証するかを紹介します。
+        introMarkdown: `zudo-test-wisdomは、Takazudoがまとめたフロントエンドのテスト戦略ガイドです。AIコーディングエージェントと、その成果をレビューする開発者に向けて、何をテストし、変更をどう検証するか、そしてgreenの結果が何も証明しないのはどんなときかを紹介します。エージェントがすでに知っていることは載せていません。
 
 ユニットテストから、最終手段としてのAIによる視覚検証までを6つのテストレベルに整理し、判断ガイドで変更内容に合ったレベルの選び方を紹介します。フレイクや偽グリーン、実装と同じ思い込みをなぞるだけの「自己一致」など、テストの信頼性を損なう落とし穴も解説します。
 
-Claude Code用の\`test-wisdom\`スキルは、このリポジトリで\`pnpm setup:doc-skill\`を実行すると導入できます。開発中に\`/test-wisdom <topic>\`で関連記事を参照でき、同梱の\`verify-ui\`と\`headless-browser\`で計算済みスタイルやスクリーンショット、ブラウザ上の操作を確認できます。
+Claude Code用の\`test-wisdom\`スキルは、このリポジトリで\`pnpm setup:doc-skill\`を実行すると導入できます。開発中に\`/test-wisdom <topic>\`で関連記事を参照でき、同梱の\`verify-ui\`と\`headless-browser\`で算出スタイルやスクリーンショット、ブラウザー上の操作を確認できます。
 
 - [概要](/ja/docs/overview/) — ガイドの目的と対象読者、スキルの導入方法
 - [テストレベル](/ja/docs/testing-levels/) — 各レベルで確認できることと、検証を一段進めるタイミング
@@ -128,7 +128,6 @@ Claude Code用の\`test-wisdom\`スキルは、このリポジトリで\`pnpm se
       { label: "Project Recipes", path: "/docs/project-recipes", categoryMatch: "project-recipes" },
       { label: "CI Operations", path: "/docs/ci-operations", categoryMatch: "ci-operations" },
       { label: "Test Integrity", path: "/docs/test-integrity", categoryMatch: "test-integrity" },
-      { label: "Tools", path: "/docs/tools-reference", categoryMatch: "tools-reference" },
       { label: "Claude", path: "/docs/claude", categoryMatch: "claude", versioned: false },
     ],
     headerRightItems: [

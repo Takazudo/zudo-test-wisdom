@@ -1,32 +1,22 @@
 ---
 title: Source Projects
-description: The production projects these testing patterns were extracted from -- what each one is, the patterns it contributed, and why a testing approach has to match its deployment target.
+description: The projects behind the patterns in this guide, and what kind of testing each of them needs.
 sidebar_position: 2
 ---
 
-## Production-Tested Approaches
+The patterns and the numbers in this guide come from these projects. The pages leave the names out, because the lesson matters and not where it happened.
 
-The patterns in this guide come from real production projects, not theoretical best practices. Each pattern has been used in shipped software and refined through actual bugs and failures.
-
-They are organized into four categories: [Tool Patterns](../tool-patterns/index.mdx) for tool- and implementation-specific technique, [Project Recipes](../project-recipes/index.mdx) for patterns shaped by a repo type, [CI Operations](../ci-operations/index.mdx) for running suites across CI, deploys, and releases, and [Test Integrity](../test-integrity/index.mdx) for the ways tests deceive and the discipline that prevents it.
-
-## The Projects
-
-This table is the reference entry for the project code-names that recur throughout the guide: what each one is, whether its source is public, and the patterns it contributed. Pages that cite a project carry a one-line gloss at first mention; the fuller description lives here.
-
-| Project | What It Is | Key Testing Patterns |
+| Project | What it is | What it needs |
 |---------|------------|----------------------|
-| **zudo-text** | Tauri desktop text editor; private monorepo. | Vitest unit across workspace packages, Rust `cargo test` core crate, dual-browser Playwright (Chromium CI / WebKit local), mock backend adapter + console-error monitoring, stateful in-memory fake service, walking-skeleton e2e, MCP contract tests (in-memory SDK client, inventory lock), tiered e2e tags |
-| **[Takazudo Modular](https://takazudomodular.com/)** (`zzmod`) | Takazudo's own hardware webshop / product-catalog site (zfb + Preact islands). Source is not public; live at the link above. | Vitest unit (jsdom, Testing Library/Preact, MSW), production-build Playwright, tag-based @smoke/@heavy lanes, CI image interception, heavy E2E off-CI via local b4push |
-| **pgen** | GPU pattern generator with a Cloudflare Workers backend; private (`zudolab/zudo-pattern-gen`). | Deterministic PNG rendering, Miniflare + D1/R2 worker integration, tag-tiered Playwright e2e, GPU visual-regression (SSIM drift, GLSL parity), MCP contract tests (in-memory SDK client, inventory lock) |
-| **[mdx-formatter](https://github.com/Takazudo/mdx-formatter)** | Markdown/MDX formatter -- Node CLI + npm library over a Rust (napi) engine. | Contract-testing the Rust engine via Vitest, idempotency invariant, snapshot regression vs committed baselines, CLI integration via execFile |
-| **[zfb](https://github.com/Takazudo/zudo-front-builder)** | Rust-based frontend build orchestrator / static-site generator; the build tool this site runs on. | Rust workspace `cargo test` (primary), binding-shape stubs, emitted-code dynamic import, single-source-of-truth guard, happy-dom router quirks, node-free Docker smoke E2E |
-| **[zudo-doc](https://github.com/zudolab/zudo-doc)** | The doc-site framework this guide is built with, on top of zfb. | 6-level test taxonomy (Vitest unit → static dist reads → Playwright multi-fixture E2E → verify-ui), remark/rehype golden-fixture corpus + mdast tree factories |
-| **[zmanuals](https://github.com/Takazudo/takazudomodular-manuals)** | Takazudo Modular's hardware-manual site -- Japanese translations plus a PDF pipeline. | Crawl-all-pages Playwright spec + fast HTTP smoke crawler, plus `pdf:verify`/`pdf:validate` data-pipeline consistency checks |
-| **[zudosg](https://github.com/Takazudo/zudo-sg)** | Component library + style-guide monorepo (`@zudo-sg/ui`, plus demo and doc sites). | Strict link-check + html-validate run together as a Level 3 build-output gate on every PR |
-| **[zdtp](https://github.com/Takazudo/zudo-design-token-panel)** | Design-token inspection panel component (`@takazudo/zdtp`); its test setup is a source for these patterns, but it is not a dependency of this site. | jsdom/browser project split for component tests -- jsdom for the bulk, a `browser` project for the handful that assert real computed styles |
-| **takazudo-auth** | Session-gated auth app; private. | Environment-tiered login flows with Playwright `storageState` session reuse across dev, preview, and production |
+| **zudo-text** (private) | Desktop text editor built with Tauri | WebKit and Chromium, a stateful fake of its cloud service, a thin native lane on macOS |
+| **[Takazudo Modular](https://takazudomodular.com/)** (source private) | Web shop for hardware | E2E against the production build, contract tests against deployed environments |
+| **pgen** (private) | Generator for visual patterns with a Cloudflare Workers backend | GPU rendering, committed visual baselines, D1 and R2, an MCP server |
+| **takazudo-auth** (private) | Sign-in service | Signed-in flows on preview and production |
+| **[zfb](https://github.com/Takazudo/zudo-front-builder)** | Build tool for static sites, written in Rust | A large `cargo` suite, build output, a release with platform binaries |
+| **[mdx-formatter](https://github.com/Takazudo/mdx-formatter)** | Formatter for Markdown and MDX with a Rust engine | Fixtures, and the property that formatting twice changes nothing |
+| **[zudo-doc](https://github.com/zudolab/zudo-doc)** | The framework of this site | Remark and rehype plugins, output compared with committed HTML |
+| **[zmanuals](https://github.com/Takazudo/takazudomodular-manuals)** | Manuals for the hardware, with a PDF pipeline | A crawl of every page, consistency checks on the data |
+| **[zudo-sg](https://github.com/Takazudo/zudo-sg)** | Component library and style guide | Link and HTML checks on the built site |
+| **[zdtp](https://github.com/Takazudo/zudo-design-token-panel)** | Panel that shows design tokens | Component tests in jsdom, a few in a real browser for computed styles |
 
-## Common Theme
-
-Across all these projects, one theme emerges: **the testing approach must match the deployment target**. A web app needs browser-level testing. A CLI tool needs output verification. A Tauri app needs WebKit-specific testing. There is no universal test setup -- only appropriate test setups for specific contexts.
+None of these setups fits another project. What a project ships to decides what it has to test: a browser, a terminal, a native webview, or a registry.

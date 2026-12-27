@@ -1,83 +1,40 @@
 ---
-title: Vitestパターン
-description: Vitest を使ったユニットテスト、コンポーネントテスト、ビルド出力テスト -- ワークスペース設定、jsdom/happy-dom 環境、コントラクトテスト、冪等性テスト、Miniflare を使ったインテグレーションテスト。
+title: Vitestのパターン
+description: プロジェクトの継承、子プロセスを包むタイムアウト、別々の実験としての pool と isolate、ブラウザープロジェクト、そして happy-dom とエイリアスの罠。
 sidebar_position: 1
 ---
 
-## プロジェクトレベルのVitest設定
+## プロジェクト
 
-大規模なプロジェクトでは、異なるテストタイプに異なるVitest設定が必要になることがよくあります。`test.projects` を使って、単一のルート設定の中に複数のプロジェクトを定義します：
+環境やタイムアウトの違うテストが混ざるときは、`test.projects` でスイートを分けます。テストの種類ごとに設定ファイルを増やさないでください。
+
+### プロジェクトが何を継承するかはバージョンで違う
+
+- **Vitest 5**：インラインのプロジェクトは、既定でルートの設定を継承します。`setupFiles` などの配列は置き換えではなく結合されます。`extends: false` で無効にできます。
+- **Vitest 4以前**：インラインのプロジェクトは、`extends: true` がなければ**何も**継承しません。
+- **すべてのバージョン**：設定ファイルやフォルダーとして参照したプロジェクトは継承しません。
+
+継承が抜けていても、設定についてのエラーは出ません。ルートのエイリアスと `server.deps.inline` が効かなくなり、テストは `Cannot find package 'react'` のような報告をするだけです。ルートに `pool: "threads"` を足した実験は、一度も実行されていないので「悪化なし」と報告します。[移行ガイド](https://vitest.dev/guide/migration/)を参照してください。
+
+`include` や `environment` をルートからプロジェクトへ移すときは、スクリプトとワークフローから古いキーの読み手を探します。移動したキーを読むガードは、空の値に対してパスし続けます。
+
+### サブプロセスを使うプロジェクトには専用のタイムアウトを
+
+30秒の制限でCLIを起動するテストは、Vitestに5秒で止められ、メッセージはハングのように見えます。`testTimeout` をテストごとに上げるのも、全テストで上げるのもやめてください。本当にハングしたユニットテストを止めているのは、厳しい既定値です。
 
 ```typescript
-// vitest.config.ts
+// vitest.config.ts (Vitest 5; add `extends: true` to each project on Vitest 4)
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
     projects: [
+      { test: { name: "unit", include: ["src/**/*.test.ts"] } },
       {
-        test: {
-          name: "unit",
-          include: ["src/**/*.test.ts"],
-          environment: "node",
-        },
-      },
-      {
-        test: {
-          name: "component",
-          include: ["src/**/*.test.tsx"],
-          environment: "jsdom",
-        },
-      },
-      {
-        test: {
-          name: "build",
-          include: ["tests/build/**/*.test.ts"],
-          environment: "node",
-        },
-      },
-    ],
-  },
-});
-```
-
-<Tip>
-
-プロジェクトを分離することで、高速なユニットテストを低速なコンポーネントテストやビルドテストとは独立して実行できます：`vitest --project unit` vs `vitest --project component`。
-
-</Tip>
-
-### プロジェクトごとのタイムアウト予算
-
-よくあるフレーキーの原因: テストが `spawnSync`/`execSync` で CLI を起動し、*子プロセス*には寛大な `timeout:`（たとえば30秒）を与える一方で、Vitest 自体の per-test タイムアウトはデフォルトで5000msです。ホストの CPU が混み合っていると、より厳しい方の締め切りが勝ちます -- サブプロセスがまだ自分の30秒予算の範囲内で実行中であっても、Vitest は5秒でテストを強制終了します。失敗はハングしているように見えます（「Test timed out in 5000ms」）が、実際には何もハングしていません。サブプロセスは負荷下で単に遅かっただけで、外側のタイムアウトが発火する前に終える機会がなかったのです。
-
-問題のある `it()` ごとに `testTimeout` にパッチを当てても収束しません -- 同じ5秒デフォルトのまま、サブプロセスの重いテストが別のファイルに次々と現れるので、モグラ叩きは終わりません。代わりに設定レベルで直しましょう: `test.projects` を分割し、サブプロセスの重いディレクトリにはプロジェクトレベルの `testTimeout` を最大の子プロセス予算の少なくとも2倍に引き上げて与え、純粋なユニットテストのプロジェクトは厳格な5秒デフォルトを、本当にハングしたテストに対するガードレールとして維持します。
-
-```typescript
-// vitest.config.ts
-import { defineConfig } from "vitest/config";
-
-export default defineConfig({
-  resolve: { alias: { /* root-level aliases */ } },
-  test: {
-    server: { deps: { inline: [/* runtime packages needing the alias pipeline */] } },
-    projects: [
-      {
-        extends: true, // projects don't inherit the root config without this
-        test: {
-          name: "unit",
-          include: ["src/**/__tests__/**/*.test.ts"],
-          // default 5s testTimeout stays as the guardrail
-        },
-      },
-      {
-        extends: true,
         test: {
           name: "scripts",
-          include: ["scripts/**/__tests__/**/*.test.ts"],
-          // subprocess-heavy: budget 2x the largest 30s child timeout
-          // open issue: https://github.com/your-org/your-app/issues/56
-          testTimeout: 60_000,
+          include: ["scripts/**/*.test.ts"],
+          testTimeout: 60_000, // contains the largest child timeout, 30 s
         },
       },
     ],
@@ -85,275 +42,40 @@ export default defineConfig({
 });
 ```
 
-<Tip>
+子プロセスにはすべて、その値より短い `timeout` を付けます。テストファイルのトップレベルでの呼び出しは、Vitestがテストを収集している間に走ります。そこにはテストのタイムアウトが効かないので、呼び出し自身の `timeout` だけが頼りです。
 
-純粋ユニットのプロジェクトのデフォルト `testTimeout` はここで実際に仕事をしています: サブプロセスのテストに対応するためにプロジェクト全体で引き上げてしまうと、本当にハングしたユニットテストも5秒で速やかに失敗する代わりに60秒間実行され続けてしまいます。
+### ワーカー数の上限は重いローカルレーンだけに
 
-</Tip>
+pre-pushレーンの `--maxWorkers=4` は、混んだマシンで速さより信頼性を取る設定です。手元の反復とCIには上限を付けません。
 
-<Note>
+## `pool` と `isolate` は2つの別の実験
 
-**「ガードレール」はこのガイド内で2つの異なる意味で使われています。**このページでは*ランナーレベル*のもの、つまり本当にハングしたテストを速やかに失敗させるための、厳格なデフォルトの `testTimeout` を指します。一方、デフレーキングレシピの[「すでにイベントに同期している待機の、ハング検知用の固定期限」の項目](../test-integrity/deflaking-recipe.mdx#part-1-—-根本原因カタログ)（Part 1 の根本原因カタログにあるネイティブスイート向けの注記）では、*待機ごと*のものを指します。これは**すでに**イベントに同期している待機に設けた固定期限で、同期の取り方は正しく、残る論点は期限の値に根拠があるかどうかだけです。
+「スイートを速くする」ためにまとめて変えられがちで、そうするとどちらが壊したのか誰にもわからなくなります。
 
-両者を区別する必要があるのは、デフレーキングの定石である「一定時間の待機をイベントに同期する待機へ置き換える」が、後者には効かないからです。置き換えるべき待機はもうなく、根拠を示すべき数値だけが残っています。どちらの値を引き上げる場合も、**通常時と負荷時のレイテンシ分布の実測、または予算内に収める必要のある子プロセスの期限のいずれかから**導いたことを示してください。勘で決めてはいけません。上の60秒というプロジェクト予算は、収める必要のある最大の子プロセスタイムアウトから計算されているため、この根拠の要件を満たしています。失敗した実行を通すためだけに選んだ数値は、フレイクを隠すだけです。[ルール8 — ゲートを不正操作しない](../decision-guide/required-behavior.mdx#4つの実行ルール-ルール8-—-ゲートを不正操作しない)に従い、オープンなissueへのリンクも付け、ゲートを定義するランナー設定への編集として、他の変更と同じフレッシュコンテキストのレビューを受けてください。
+- `pool: "threads"` は**ネイティブコード**の問題です。スレッドセーフでないアドオンや、1プロセスに1インスタンスを前提とするアドオンが危険になります。
+- `isolate: false` は**正しさ**の問題です。レジストリ、キャッシュ、書き換えたグローバルがファイルをまたいで残り、ファイルの順序が結果に影響し始めます。
 
-</Note>
+まず計測します。1,062ファイル、30,228テストのスイートでは、シャードごとに収集が57〜79秒、DOM環境が約20秒、setupは0でした。どちらの設定も収集には効きません。解決策は、全シャードを順番に実行して毎回収集のコストを払っていたローカルのループを消すことでした。
 
-### `extends: true` の指定は必須
+数値がどちらかを指しているなら、その1つだけを変え、同じコミット、同じ選択、同じワーカー数の実行と比べます：
 
-Vitest のプロジェクト設定は、デフォルトではルート設定を継承**しません**。`test.projects` に `extends: true` なしでプロジェクトを追加すると、ルートレベルの `resolve.alias` と `test.server.deps.inline` はそのプロジェクトに黙って適用されなくなります -- エラーも警告もなく、テストは未解決の依存関係のまま実行されるだけです。`react` を `preact/compat` にエイリアスしている Preact-compat リポジトリでは、これはプリコンパイル済みの React 風ランタイムを間接的に import するすべてのテストが `Cannot find package 'react'` で失敗する、という形で表面化します。エイリアスが本来リダイレクトするはずだった import が、そのプロジェクトには届かなかったからです。
+1. 所要時間の**前に**、ファイル数とテスト数を比べます。収集が減った実行は、速くなったのではありません。
+2. プロセスだけでなく、マシン全体のメモリを見ます。スレッドは1つのヒープを共有します。
+3. `isolate: false` では、`--sequence.shuffle.files` を付けてもう一度実行します。通常の順序でのgreenは何も証明しません。
+4. `threads` では、ネイティブアドオンを読み込む**テストファイル**を列挙します。`package.json` に載っているかどうかは、危険も安全も証明しません。
 
-上の設定にある2つのプロジェクトは、まさにこの理由で両方とも `extends: true` を必要とします。プロジェクトが主役になったら、古いルートレベルの `test.include` も削除してください -- 残したままにすると、プロジェクトとは独立にテストファイルを収集してしまい、スイートが二重に実行されたりスコープを誤ったりしかねません。プロジェクトの `include` 配列だけが収集元であるべきです。
+クラッシュ、スワップ、テスト数の変化、順序に依存する失敗があれば元に戻します。リトライが隠したクラッシュも数に入れます。
 
-<Danger>
+シャードは、ハッシュ順に並べたファイルパスの一区間です。シャード番号を根拠に何かを決めないでください。ファイルを1つ足すと、ほかのファイルが移動します。
 
-`extends: true` の欠落は静かに失敗します。欠けているキーを指し示すエラーは出ません -- 影響を受けたプロジェクトのテストの中で、依存関係の問題のように見える下流の解決失敗が起きるだけです。
+## 本物のCSSのための2つ目のプロジェクト
 
-</Danger>
-
-継承の完全なルールについては [Vitest projects configuration docs](https://vitest.dev/guide/projects#configuration) を参照してください。
-
-### モジュール評価のタイムアウトの抜け穴と子プロセスのタイムアウト管理
-
-**モジュール評価時**のサブプロセス呼び出し -- たとえば `describe`/`it` ブロックが実行される前、import 時点で `git worktree list` を解決するようなもの -- は、Vitest の per-test タイムアウトを完全にすり抜けます。なぜなら、それはタイムを計測されたテスト実行中ではなく、収集（collection）フェーズの最中に実行されるからです。その呼び出しがハングしても、5秒（あるいはプロジェクトの60秒）の歯止めはありません -- テストが1つも始まらないまま、収集フェーズ全体がハングするだけです。これはこのページの別の場所にある[モジュール評価タイミングの罠](#happy-dom-の落とし穴-モジュール評価タイミングの罠（核心となる気づき）)と同じ「import 時評価」の危険性ですが、DOM の読み取りではなくサブプロセス呼び出しに対するものです -- ランナーレベルのガードレールはそこには届かないので、明示的に独自の子プロセスレベルの `timeout:` を与えてください。
+jsdomはレイアウトをせず、`var()` や `oklch()` をブラウザーと同じようには解決しません。それが必要な少数のコンポーネントテストのために、jsdomのプロジェクトの隣にブラウザーのプロジェクトを置き、ファイル名で振り分けます：
 
 ```typescript
-// setup-doc-skill.test.ts
-import { execSync } from "node:child_process";
-
-// Module-level eval runs before Vitest's per-test timeout applies, so this
-// needs its own explicit child-level timeout.
-const MAIN_WORKTREE_ROOT = execSync("git worktree list | head -1 | awk '{print $1}'", {
-  cwd: PROJECT_ROOT,
-  encoding: "utf-8",
-  timeout: 30_000,
-}).trim();
-```
-
-モジュールスコープに限らず、すべての `it()` の内側でも同じ規律が当てはまります: すべての子プロセス呼び出しに、プロジェクトの `testTimeout` 以下の明示的な `timeout:` を与えてください。そうすればハングしたサブプロセスは予算全体を静かに食いつぶすのではなく、個々のテストを失敗させます。そして、そのサブプロセスが本当に仕事をしているかどうかも確認しましょう -- `mkdir -p` のような些細なシェルアウトは純粋なファイルシステム I/O であり、プロセスをフォークする理由がありません。
-
-```typescript
-// Before: forks a process for a one-line filesystem operation
-import { execFileSync } from "node:child_process";
-execFileSync("mkdir", ["-p", fakeBinDir]);
-
-// After: same effect, in-process, nothing left to time out
-import { mkdirSync } from "node:fs";
-mkdirSync(fakeBinDir, { recursive: true });
-```
-
-<Tip>
-
-些細なサブプロセスをインプロセス呼び出しに変換することは一石二鳥です: 管理すべきタイムアウトが1つ減り、プロセスの起動はそれがラップしているファイルシステム呼び出しよりコストがかかる分、速くもなります。
-
-</Tip>
-
-### 重いローカルゲートでのワーカー並列数の上限
-
-Vitest はデフォルトで、ホストのコア数に合わせたサイズの複数ワーカープロセスにテストファイルを分散して実行します。忙しいノートPC上 -- 他のタブ、他の開発サーバー、隣のワークツリーで動いているもう1つの `pnpm build` -- では、それだけ多くの並列ワーカーがあると、すべてのテストが CPU を奪い合うことになります。そしてそれこそが、一見寛大に見えるタイムアウトをそもそもフレーキーにしてしまう競合そのものです。重い pre-push ゲートで並列数を制限することは、ウォールクロック時間と引き換えに信頼性を得るトレードオフです：
-
-```bash
-# --maxWorkers=4 caps vitest parallelism for reliability under host CPU
-# contention over wall-clock, not speed.
-pnpm test:unit --maxWorkers=4
-```
-
-<Note>
-
-これは重いローカルゲートだけに制限し、どこにでも適用しないでください。開発中の素早いフィードバックのため、対話的な `pnpm test:unit` は無制限のままにし、CI ランナーには手を加えないでください -- 通常すでにコア数が少なく自己制限的なので、そこに明示的な上限を追加しても不要な天井を増やすだけです。また、上限を環境変数から供給する場合は、値を境界で検証してください — Playwright側の類似例である `NaN` に変換される `workers` 値は、[ゼロ件のテストを実行してgreenで終了します](./playwright-patterns.mdx#不正な-workers-値はゼロ件のテストを実行してgreenで終了する)。
-
-</Note>
-
-## `pool` と `isolate` の選択は計測の結果であって、デフォルトではない
-
-`pool`（`forks` か `threads` か）と `isolate`（テストファイルごとにモジュールグラフを作り直すか、共有するか）は、Vitest の**実行モデル**そのものを変える2つの設定です。この2つは「スイートを速くする」1つのコミットの中でまとめて切り替えられがちですが、まさにそれが結果を読めなくします。壊れ方が違い、安全だと言い切るために必要な証拠も違うので、まとめて変更したものが red になったとき、どちらが原因なのか分かりません。
-
-- **`pool: "threads"`** は、テストファイルを別々のフォークプロセスではなく、共有プロセス内のワーカースレッドで実行します。これは*ネイティブコードとランタイムの互換性*の問題です: 1プロセスに1インスタンスを前提とするアドオンや、スレッドセーフでないアドオンが、新たにリスクにさらされます。
-- **`isolate: false`** は、テストファイルごとのモジュールグラフの再構築をやめます。これは*正しさ*の問題です: モジュールスコープのレジストリ、キャッシュ、シングルトン、パッチを当てたグローバルがファイルをまたいで生き残るため、スイートが実行順序に依存するようになります。
-
-この2つは別々の実験として扱い、それぞれに独自の計測と独自のロールバック条件を用意してください。スイートが最終的に「`threads` かつアイソレーションは有効のまま」に落ち着くことも、「`forks` かつアイソレーション無効」に落ち着くこともあり得ます -- セットで変えたからといって割引はありません。
-
-### 条件を揃えた実行（マッチドラン）のプロトコル
-
-`pool` や `isolate` の比較は、2つの実行が「ちょうど1つのことだけ」で違っている場合にのみ証拠になります。それ以外はすべて固定し、両側で同じメトリクスの組を記録してください：
-
-- **同じ SHA、同じ選択**。実行の間に rebase を挟まず、`--project`、シャード、フィルタの引数もバイト単位で同一にします。
-- **両側でワーカー数を固定する**。ホストのコア数任せにすると、設定ではなくそのときのマシンの機嫌を測ることになります。
-- **収集ファイル数とテスト件数の完全一致**。40ファイル少なく収集したから速かった実行は、速い実行ではなく壊れた選択です。所要時間を見る前に、まずこれを確認します。
-- **ウォールクロックではなく、フェーズ別の内訳**。transform / collect / setup / tests / environment / prepare -- Vitest はすでにこれらを出力しており、その変更が実際にどのフェーズを動かしたのかは内訳だけが教えてくれます。
-- **プロセスごとのヒープのピーク*と*マシン全体の RSS**。スレッドは1つのヒープを共有するので、ホストがスワップし始めていてもプロセス単位の数値は平坦に見えることがあります。両方を測ってください。
-- **リトライとワーカーのクラッシュ**。リトライして通った実行や、ワーカーを失って再起動した実行は、サマリーが green でもクリーンな実行ではありません。
-- **状態リークと順序の証拠**。特に `isolate: false` では、自然なファイル順での green は何も証明しません。ファイル順をシャッフルして再実行し、結果が変わるなら、取り除いたアイソレーションは効いていたということです。
-
-```bash
-# Matched runs: same SHA, same selection, same fixed worker count.
-# Keep the default reporter alongside json: the json file carries the
-# per-file counts parity is diffed from, but the duration breakdown
-# (transform / collect / setup / tests / environment / prepare) is printed
-# only by the default reporter, so --reporter=json alone loses it.
-COMMON="run --project unit --maxWorkers=4 --reporter=default --reporter=json"
-
-/usr/bin/time -l pnpm vitest $COMMON --outputFile.json=baseline.json
-/usr/bin/time -l pnpm vitest $COMMON --outputFile.json=candidate.json --pool=threads
-
-# /usr/bin/time -l (macOS) or -v (GNU) reports the peak RSS of the LARGEST
-# SINGLE process in the tree, never the sum -- four forks at 1 GB each read
-# as 1 GB. Machine-wide pressure has to be sampled alongside the run
-# (`vm_stat 5` on macOS, `vmstat 5` on Linux), watching for swap activity.
-
-# Parity gate FIRST. A faster run that collected fewer files is not faster.
-jq '.testResults | length' baseline.json candidate.json
-jq '.numTotalTests' baseline.json candidate.json
-
-# Ordering evidence -- for the isolate experiment only.
-pnpm vitest $COMMON --outputFile.json=shuffled.json --no-isolate --sequence.shuffle.files
-```
-
-<Warning>
-
-所要時間より先に、毎回パリティを確認してください。選択のドリフトは、`pool` や `isolate` の実験が「勝ったように見えて」しまう最も安直な経路です: 候補設定が黙ってより小さな集合を収集し、ウォールクロックが下がり、その数字が高速化として報告されます。ファイル数とテスト件数がゲートであり、タイミングはそのゲートの向こう側でしか意味を持ちません。
-
-</Warning>
-
-### `threads` を選ぶ前に、ネイティブアドオンと環境の重なりを棚卸しする
-
-`threads` の実験を始める前に、スイートが実際に何をロードしているかを列挙してください。**パッケージが存在することだけから、非互換も -- そして安全性も -- 推論してはいけません。** `package.json` に載っているネイティブアドオンが、いまの選択範囲のどのテストからもロードされていないこともありますし、載っていないアドオンが依存関係を経由して間接的に入ってくることもあります。本当に問うべきは、*テスト対象のどのファイル*がそれを import しているか、そしてそのファイル自身が DOM 環境も伴っているか、です。
-
-1,062ファイルのスイートから採った実測の棚卸しがこの点をよく示します。76個のテストファイルがネイティブの `canvas` を直接 import し、101個が `createCanvas` に触れ、さらに8個が `sharp` をロードしていました -- しかし、`canvas` を直接使うファイルにも `createCanvas` を使うファイルにも、jsdom の environment プラグマを持つ集合と重なるものは**1つもありません**でした。よく想定される「jsdom と canvas の組み合わせ」は、そこで働いているメカニズムではまったくなく、リスクは通説が予測したのとは別の、より大きなファイル集合の側にありました。当て推量で進めていたら、間違った実験をしていたことになります。
-
-```bash
-# Which files actually load a native addon, and whether those same files
-# carry a DOM environment. package.json presence proves neither risk nor safety.
-rg -l "from ['\"]canvas['\"]" src tests | sort > canvas-direct.txt
-rg -l "createCanvas" src tests | sort > canvas-any.txt
-rg -l "from ['\"]sharp['\"]" src tests | sort > sharp.txt
-rg -l "@vitest-environment jsdom" src tests | sort > jsdom.txt
-
-# The overlap is the actual question -- neither list answers it alone.
-comm -12 canvas-any.txt jsdom.txt
-```
-
-<Note>
-
-重なりがゼロだったことは1つの発見であって、ゴーサインではありません。それが教えてくれるのは「身構えていた失敗は、いま抱えている失敗ではない」ということだけです。アドオンを使うファイルはどこかで動き続けますし、`threads` の実験は依然として、それらが共有プロセスで生き延びることを証明しなければなりません。
-
-</Note>
-
-### ロールバック条件は実行前に決めておく
-
-実験を始める前に、何をもって打ち切るかを決めておきます。そうしないと、設定が中途半端に移行された状態の午前2時に、サンクコストの圧力の下で判断することになります：
-
-- **ワーカーのクラッシュやセグメンテーション違反** -- 1回でも十分であり、リトライで通ったとしても同じです。
-- **ホストのスワップや無応答** -- プロセス単位のヒープではなく、マシン全体の RSS から読み取ります。
-- **収集のドリフト**: 候補が収集するテストファイルの集合が違う。
-- **テスト件数のドリフト**: 同じファイル群から得られるテスト件数が違う。
-- **順序依存の失敗**: シャッフルした実行が、自然順の実行と食い違う。
-
-どれか1つでも当てはまれば設定を戻します。どれも「その場でデバッグする」場面ではありません -- まず戻してから、ブランチを切って調査してください。すでに1つの理由で間違っていると分かっている実行モデルの変更は、2つ目の原因を探すための安定した土台にはならないからです。
-
-### 設定がどこに効くのか -- そして、ほかに何がそれを読んでいるのか
-
-`pool` と `isolate` はルートにもプロジェクトごとにも設定でき、そしてプロジェクトは `extends: true` なしにはそのどちらも継承しません -- [`extends: true` の指定は必須](#プロジェクトレベルのvitest設定-extends-true-の指定は必須)で扱った、あの静かな継承ルールと同じものです。ここではそれが他の場所より深く刺さります: `projects` ベースの設定に `extends: true` なしでルートレベルの `pool: "threads"` を足しても何も変わらず、実験は一度も走っていないのに「リグレッションなし」と報告されます。実験を1つのプロジェクトにスコープするのは、それを走らせる最も安全な方法でもあります -- 1つのプロジェクトが `threads` を試している間、ネイティブアドオンを使うファイルは `forks` に留めておけます。
-
-```typescript
-// vitest.config.ts -- pool/isolate are per-project levers, and a project
-// inherits nothing from the root without `extends: true`.
+// vitest.config.ts
 import { defineConfig } from "vitest/config";
-
-export default defineConfig({
-  test: {
-    pool: "forks",
-    projects: [
-      {
-        extends: true,
-        test: {
-          name: "unit",
-          include: ["src/**/__tests__/**/*.test.ts"],
-          environment: "jsdom",
-        },
-      },
-      {
-        extends: true,
-        test: {
-          name: "native",
-          include: ["src/**/__tests__/**/*.native.test.ts"],
-          // Native-addon files stay on forks with isolation on, even while
-          // `unit` is the threads experiment. One lever, one project.
-          pool: "forks",
-          isolate: true,
-        },
-      },
-    ],
-  },
-});
-```
-
-`include` や `environment` を `projects` の下へ移すことには、見落としやすいもう1つのコストもあります: **設定を静的にパースするツールがすべて盲目になります。** トップレベルの `test.include` がすべてのテストディレクトリをカバーしていることを検証する CI ガード、何をインストールするか決めるために `test.environment` を読むスクリプト、同じ glob を列挙するカバレッジ設定 -- そのいずれもが、もはや実際の値を持たないトップレベルのキーを読み続け、しかも読み続けたまま pass し続けます。これらの読み手を更新することは、設定変更の一部であって、後追いの作業ではありません。
-
-<Danger>
-
-移動したキーを読むガードは失敗しません -- 陳腐化した値や空の値に対して、静かに成功します。ダッシュボードが green のままである分、壊れたガードよりも質が悪いのです。`projects` への再構成をマージする前に、自分のスクリプトと CI ワークフローの中から `test.include` と `test.environment` の読み手をすべて grep してください。
-
-</Danger>
-
-### ランナーの形と実行モデルは別物
-
-「スイートが遅い」の修正すべてにこのプロトコルが要るわけではありません。重複した収集パスを取り除くことや、[上](#プロジェクトレベルのvitest設定-重いローカルゲートでのワーカー並列数の上限)で見たようにワーカー数に上限を設けることは、実行の*形* -- 同じ作業を何回するか、同時に何本走らせるか -- を変えるだけで、個々のテストファイルの実行のされ方はまったく以前のままです。こうした変更は理解も差し戻しも安上がりです。`pool` と `isolate` はコードの走り方そのものを変えるので、それぞれに計測された実験の代金がかかります。
-
-どちらが必要かは、数字が答えてくれる問いです。2 vCPU ランナー上の6シャード CI ベースライン（Vitest 3.2.4、1,062個のテストファイルにわたる30,228件の選択済みテスト）の、シャードごとの内訳はこうでした：
-
-- `collect`: 57.2 秒から 78.9 秒
-- `environment`: 18.6 秒から 22.1 秒
-- `setup`: すべてのシャードで 0 ms
-
-**支配的な固定コストは environment のセットアップではなく collect でした** -- そして `pool` も `isolate` も collect には効きません。人気のある候補はどちらも間違った数字を狙っていたのです: DOM 環境の差し替えはおよそ3分の1の大きさのコストを狙うものですし、`isolate: false` は、モジュールスコープのレジストリとキャッシュだらけの1,062ファイルからファイル単位のアイソレーションを剥ぎ取り、プロファイルが求めてすらいない順序と状態の正しさのリスクを買うことになります。プロファイルが実際に正当化したのは、シャードごとに収集コスト全体を払い直していたローカルのシャードループを削除すること -- ランナーの形の変更であり、`pool`、`isolate`、CI のマトリクスはすべてそのまま据え置きでした。
-
-<Tip>
-
-実行モデルのレバーは一度に1つだけ動かし、そして両方を見送る覚悟を持ってください。「計測した結果、証拠は collect を指していたので、pool の選択もアイソレーションの無効化も見送った」は、やり残した最適化ではなく、完結した成功の形です。
-
-</Tip>
-
-## jsdomとhappy-dom環境
-
-コンポーネントテストに適切なDOM環境を選択します：
-
-```typescript
-// vitest.config.ts for component tests
-import { defineConfig } from "vitest/config";
-
-export default defineConfig({
-  test: {
-    environment: "jsdom",
-    // Or use happy-dom for faster execution:
-    // environment: "happy-dom",
-    globals: true,
-    setupFiles: ["./test-setup.ts"],
-  },
-});
-```
-
-必要に応じてファイル単位の環境オーバーライドも可能です：
-
-```typescript
-// @vitest-environment jsdom
-import { describe, it, expect } from "vitest";
-
-describe("DOM-dependent test", () => {
-  it("manipulates the document", () => {
-    document.body.innerHTML = '<div id="app">Hello</div>';
-    expect(document.getElementById("app")?.textContent).toBe("Hello");
-  });
-});
-```
-
-## Vitestブラウザモード: 2プロジェクト構成
-
-実際の算出スタイル -- `var()`や`oklch()`の解決、実際のレイアウト値 -- をアサートする必要があるコンポーネントテストは、jsdomの疑似CSSエンジンでは手に負えなくなります。Vitestのブラウザモードは、上と同じ`test.projects`の仕組みを使って、プロジェクトのテストを実際のPlaywright駆動のブラウザ内で実行します。CSSに触れないものはすべて高速なjsdomの`unit`プロジェクトのままにし、CSSに触れるひと握りのテストのために`*.browser.test.ts`という命名規則にスコープされた`browser`プロジェクトを追加します。
-
-```typescript
-// vitest.config.ts -- current Vitest 3.x/4.x browser-mode shape
-import { defineConfig } from "vitest/config";
+import { playwright } from "@vitest/browser-playwright";
 
 export default defineConfig({
   test: {
@@ -362,6 +84,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["src/**/*.test.ts"],
+          exclude: ["src/**/*.browser.test.ts"],
           environment: "jsdom",
         },
       },
@@ -371,7 +94,7 @@ export default defineConfig({
           include: ["src/**/*.browser.test.ts"],
           browser: {
             enabled: true,
-            provider: "playwright",
+            provider: playwright(),
             instances: [{ browser: "chromium" }],
           },
         },
@@ -381,487 +104,37 @@ export default defineConfig({
 });
 ```
 
-```bash
-pnpm add -D vitest @vitest/browser playwright
-```
+`exclude` がないと、`*.test.ts` のパターンがブラウザー用のファイルもjsdomに集めてしまいます。Vitest 3までは、providerは文字列の `"playwright"` でした。
 
-<Tip>
+## happy-dom
 
-`browser`プロジェクトだけを実行するには`pnpm vitest run --project browser`を使います。`*.browser.test.ts`というサフィックスだけが、ファイルをjsdomではなく実際のChromiumへとルーティングします -- この命名規則は一貫して守ってください。
+- **ファイルを読み込みます。** 挿入した `<link>` や `<script src>` は実際のリクエストになります。最初の挿入より前に、`window.happyDOM.settings` の `disableJavaScriptFileLoading` と `disableCSSFileLoading` を `true` にします。コードがloadイベントを待つなら `handleDisabledFileLoadingAsSuccess` も設定します。
+- **後始末の時点で処理が残っています。** `afterEach` で `await window.happyDOM.waitUntilComplete()` を呼びます。そうしないと、何も悪くないテストにエラーが出ます。
+- **`document.body.innerHTML = ""` は完全なリセットではありません。** テストが `replaceWith()` でbodyを差し替えていると、`getElementById` が以前のノードを返します。bodyを取り除き、新しいbodyを追加します。
+- **`document.startViewTransition` はありません。** 1つのテストの間だけ `document` に代入し、後で削除します。`vi.stubGlobal("document", { ...document })` は、プロトタイプのメソッドをすべて失います。
 
-</Tip>
+## 読み込み時にドキュメントを読むモジュール
 
-<Note>
-
-これは[jsdomでは足りないがフルE2Eには重すぎるとき](../testing-levels/level-2-dom-tests.mdx#jsdomでは足りないがフルe2eには重すぎるとき)の設定レベルでの実装です -- 同じレベル2のエルゴノミクス（コンポーネントの分離、vitestのAPI）で、テスト対象のライブラリコードに対してレベル5相当のCSS可観測性を持ちます。
-
-</Note>
-
-## テストタイプ別の設定分離
-
-[mdx-formatter](https://github.com/Takazudo/mdx-formatter)（Rust（napi）エンジン上のNode CLI + npmライブラリであるMarkdown/MDXフォーマッター）のパターン：ユニットテスト、APIテスト、関数テスト用の別々の設定：
-
-```
-vitest.config.ts          # Default: unit tests
-vitest.config.api.ts      # API integration tests
-vitest.config.functions.ts # Cloud function tests
-```
-
-```json
-{
-  "scripts": {
-    "test": "vitest",
-    "test:api": "vitest --config vitest.config.api.ts",
-    "test:functions": "vitest --config vitest.config.functions.ts",
-    "test:all": "vitest && vitest --config vitest.config.api.ts"
-  }
-}
-```
-
-## コントラクトテスト: VitestによるRustエンジン
-
-mdx-formatterの実例：VitestスイートがRustフォーマッティングエンジンのコントラクトテストとして機能します。Node.jsラッパーがRustバイナリを呼び出し、Vitestが出力の期待値との一致を検証します：
+トップレベルでドキュメントを調べるモジュールは、importの時点で判断を終えます。静的な `import` はセットアップより上に巻き上げられるので、モジュールには空のページが見えます。先にドキュメントを用意し、その後でimportします：
 
 ```typescript
-// tests/contract.test.ts
-import { describe, it, expect } from "vitest";
-import { execSync } from "child_process";
+const meta = document.createElement("meta");
+meta.setAttribute("name", "view-transitions-enabled");
+document.head.appendChild(meta);
 
-describe("Rust formatter contract", () => {
-  it("formats basic MDX correctly", () => {
-    const input = "# Hello\nSome   text   here";
-    const result = execSync(`echo '${input}' | ./target/release/formatter`, {
-      encoding: "utf-8",
-    });
-    expect(result.trim()).toBe("# Hello\n\nSome text here");
-  });
-});
+const { navigate } = await import("../router.js");
 ```
 
-<Note>
+## コンパイル済みの依存でReactをPreactに置き換える
 
-コントラクトテストにより、上位レベルの言語からバイナリの動作を検証できます。Vitestスイートが仕様として機能し、Rustエンジンの動作が変わるとコントラクトテストがキャッチします。
+壁は3つあり、この順に現れます：
 
-</Note>
+1. **`react` は `react/jsx-runtime` にも一致します。** 最初に一致したものが使われます。ランタイムを先に並べ、素の名前は完全一致にします：`{ find: /^react$/, replacement: "preact/compat" }`。ランタイムの置き換え先は `preact/compat` ではなく、`preact/jsx-runtime` と `preact/jsx-dev-runtime` です。
+2. **エイリアスは依存には届きません。** Vitestは `node_modules` のパッケージをNode自身のリゾルバーで読み込み、`resolve.alias` をエラーなしに素通りします。そのコンパイル済みパッケージ1つだけを `test.server.deps.inline` に入れます。
+3. **`node_modules/.pnpm/` へのパスは**、フォルダー名にバージョンが入っているため、バージョンが変わるたびに**壊れます**。足りないpeerを依存として宣言します。
 
-## 冪等性テスト
+## 2つの利用者に1つの出どころ
 
-フォーマッターやトランスフォーマーにとって強力な不変条件：操作を2回適用した結果は、1回適用した結果と同じでなければなりません。
-
-```typescript
-// tests/idempotency.test.ts
-import { describe, it, expect } from "vitest";
-import { format } from "../src/format";
-import { readFileSync, readdirSync } from "fs";
-import { join } from "path";
-
-const FIXTURES_DIR = join(__dirname, "fixtures");
-
-describe("idempotency", () => {
-  const fixtures = readdirSync(FIXTURES_DIR).filter((f) =>
-    f.endsWith(".mdx")
-  );
-
-  for (const fixture of fixtures) {
-    it(`is idempotent for ${fixture}`, () => {
-      const input = readFileSync(join(FIXTURES_DIR, fixture), "utf-8");
-      const firstPass = format(input);
-      const secondPass = format(firstPass);
-      expect(firstPass).toBe(secondPass);
-    });
-  }
-});
-```
-
-## Miniflare + D1/R2 インテグレーションテスト
-
-pgen（Cloudflare Workersバックエンドを持つ非公開のGPUパターンジェネレーター）の実例：MiniflareによるローカルD1データベースとR2ストレージを使ったCloudflare Workersのテスト：
-
-```typescript
-// tests/integration.test.ts
-import { describe, it, expect, beforeAll } from "vitest";
-import { Miniflare } from "miniflare";
-
-describe("Worker with D1", () => {
-  let mf: Miniflare;
-
-  beforeAll(async () => {
-    mf = new Miniflare({
-      modules: true,
-      script: `export default { async fetch(req, env) { /* ... */ } }`,
-      d1Databases: ["DB"],
-      r2Buckets: ["STORAGE"],
-    });
-
-    // Run migrations. D1's exec() splits its input on newlines (one
-    // statement per line), so a pretty-printed multi-line CREATE TABLE
-    // throws D1_EXEC_ERROR -- keep the statement on a single line.
-    const db = await mf.getD1Database("DB");
-    await db.exec(
-      "CREATE TABLE IF NOT EXISTS patterns (id TEXT PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL)",
-    );
-  });
-
-  it("stores and retrieves a pattern", async () => {
-    const resp = await mf.dispatchFetch("http://localhost/api/patterns", {
-      method: "POST",
-      body: JSON.stringify({ name: "test", data: "{}" }),
-    });
-    expect(resp.status).toBe(201);
-
-    const getResp = await mf.dispatchFetch("http://localhost/api/patterns");
-    const patterns = await getResp.json();
-    expect(patterns).toHaveLength(1);
-    expect(patterns[0].name).toBe("test");
-  });
-});
-```
-
-<Warning>
-
-**D1の`exec()`はセミコロンではなく改行で分割されます。** 入力文字列の各行が個別のステートメントとして実行されるため、複数行にきれいに整形されたSQLステートメントは`D1_EXEC_ERROR: incomplete input`をスローします -- D1はそれぞれの断片を個別に実行しようとするからです。`exec()`を呼ぶ前に各ステートメントを1行に折りたたむか、複数ステートメントのマイグレーションファイルは自分で分割してください（複数ステートメントのケースについては[`createTestEnv`](../project-recipes/backend-testing.mdx#cloudflare-functions-と-miniflare)を参照）。これはプラットフォーム固有のクセであり、自分のコードをいくら読んでも回復できるものではありません。
-
-</Warning>
-
-<Tip>
-
-Miniflareは同じWorkersランタイムをローカルで実行するため、インテグレーションテストは本番環境の動作に近くなります。D1とR2のバインディングを組み合わせることで、デプロイなしに完全なデータフローをテストできます。
-
-</Tip>
-
-## happy-dom の落とし穴
-
-happy-dom は高速ですが、自分のコードをいくら読み返しても気づけない挙動がいくつかあります。これらはフレームワーク固有のクセだからです。zfb-runtime -- このサイトが走るビルドツールである[zfb](https://github.com/Takazudo/zudo-front-builder)のパッケージ -- のクライアントルーターのテストから、特に発見に時間を要したエスケープハッチと、import 順序に関する罠を紹介します。
-
-### シムで実ファイルの読み込みを無効化する
-
-テストが `<link rel="stylesheet">` や `<script src>` タグを挿入すると、happy-dom は実際のネットワークフェッチを試みます。テストを外部依存のない状態に保つため、これらを最初に無効化します。さらに無効化された読み込みを「成功した」とみなすことで、load イベントは引き続き発火します：
-
-```typescript
-// _helpers.ts
-type HappyDOMWindow = Window & {
-  happyDOM: {
-    settings: Record<string, boolean>;
-    waitUntilComplete: () => Promise<void>;
-  };
-};
-
-export function installHappyDomShim(): void {
-  const w = window as unknown as HappyDOMWindow;
-  w.happyDOM.settings["disableJavaScriptFileLoading"] = true;
-  w.happyDOM.settings["disableCSSFileLoading"] = true;
-  w.happyDOM.settings["disableIframePageLoading"] = true;
-  w.happyDOM.settings["handleDisabledFileLoadingAsSuccess"] = true;
-}
-```
-
-<Warning>
-
-`installHappyDomShim()` は、`describe`/`beforeEach` での DOM 操作よりも前、モジュールのトップレベルで呼び出してください。最初のタグ挿入よりも前に設定が有効になっている必要があります。さもないと最初のフェッチがすり抜けてしまいます。
-
-</Warning>
-
-### `afterEach` で保留中の非同期タスクをドレインする
-
-ファイル読み込みを無効化しても、happy-dom は依然として非同期処理（たとえば無効化されたスタイルシートの load イベントなど）をキューに入れます。その処理が保留中のまま Vitest が環境をティアダウンすると、アサーションとは無関係なフレーキーなティアダウンエラーが発生します。明示的にドレインしましょう：
-
-```typescript
-// _helpers.ts
-export async function drainHappyDom(): Promise<void> {
-  const w = window as unknown as HappyDOMWindow;
-  await w.happyDOM.waitUntilComplete();
-}
-```
-
-```typescript
-// router.test.ts
-afterEach(async () => {
-  await drainHappyDom();
-});
-```
-
-### ドキュメントは実 DOM API でリセットする
-
-テスト間のリセットとして自然なのは `document.body.innerHTML = ""` です。しかし、直前のテストが `replaceWith()` で body 要素を差し替えていた場合、このショートカットでは `getElementById` の内部状態が古いまま残り、参照が誤ったノードを返し始めます。代わりに標準の DOM API で body を作り直してください：
-
-```typescript
-// _helpers.ts
-export function resetDocument(): void {
-  document.head.innerHTML = "";
-  if (document.body) document.body.remove();
-  document.documentElement.appendChild(document.createElement("body"));
-}
-```
-
-<Note>
-
-`createElement("body")` と `appendChild` で要素を作り直すと、happy-dom の内部ノードレジストリがクリーンにリセットされます。body が以前に差し替えられている場合、`innerHTML = ""` ではこれが行われません。
-
-</Note>
-
-### モジュール評価タイミングの罠（核心となる気づき）
-
-これは、テストコードだけを見ても論理的に導き出すことが本当に不可能なものです。一部のモジュールは**モジュール評価時**――後から呼び出す関数の中ではなく、最初に import された瞬間――にライブのドキュメントを読み取ります。クライアントルーターはトップレベルでオプトイン用の `<meta>` タグをチェックします。そのタグを注入する前にルーターを import してしまうと、ルーターはすでにページがオプトインされていないと判断しており、後からどれだけ DOM をセットアップしても修正できません。
-
-解決策は、先にタグを注入してから、テスト対象モジュールを `import` することです：
-
-```typescript
-// router.test.ts
-import { drainHappyDom, installHappyDomShim, resetDocument } from "./_helpers.js";
-
-installHappyDomShim();
-
-// Inject the opt-in meta tag BEFORE importing the router module, so the
-// module's top-level branch sees the page as opted-in.
-// router.ts reads the live document at module-eval time.
-function enableTransitions(): void {
-  const meta = document.createElement("meta");
-  meta.setAttribute("name", "zfb-view-transitions-enabled");
-  meta.setAttribute("content", "true");
-  document.head.appendChild(meta);
-}
-enableTransitions();
-
-// Dynamic import AFTER the document is primed. A static `import` here
-// would hoist above enableTransitions(), so the router would still see
-// the pre-injection document -- `await import(...)` runs at this exact
-// point in the file instead.
-const { init, navigate } = await import("../../client-router/router.js");
-```
-
-<Danger>
-
-テスト対象モジュールが評価時に `document`（あるいは任意のグローバル）を読み取る場合、ファイル先頭の静的な `import` はそのコードを即座に実行します。セットアップを import より前に配置するか、ドキュメントの準備が整った後に置く動的な `await import(...)` に切り替えてください。ESM は静的 import を周囲の文よりも上に巻き上げる（ホイスティング）ため、それより上の行に書いた DOM 操作を、通常の `import` は観測*しません*。観測されるのは、それらの操作がより早く評価されるモジュール内にある場合だけです。
-
-</Danger>
-
-### おまけ：`startViewTransition` をモックして両方の経路をテストする
-
-`document.startViewTransition` はプログレッシブエンハンスメントの API です。happy-dom はこれを実装していないため、View Transition の経路とプレーンなフォールバックの両方をカバーしたくなります。グローバル全体をスタブするのではなく、`document` に直接メソッドを割り当ててください -- `vi.stubGlobal("document", { ...document, ... })` は `document` を素のオブジェクトリテラルへ展開してしまうため、プロトタイプ由来の DOM メソッド（`createElement`、`getElementById` など）がすべて失われ、テストが触れる他の箇所を壊してしまいます：
-
-```typescript
-// router.test.ts
-afterEach(() => {
-  delete (document as any).startViewTransition;
-});
-
-it("uses the View Transitions path when available", async () => {
-  (document as any).startViewTransition = vi.fn((cb: () => void) => {
-    cb();
-    return { finished: Promise.resolve(), ready: Promise.resolve() };
-  });
-  // ...drive navigate() and assert the transition branch ran
-});
-
-it("falls back to a plain DOM swap when the API is absent", async () => {
-  // happy-dom has no startViewTransition by default -- assert the fallback
-  // ...drive navigate() and assert no transition was started
-});
-```
-
-## プリコンパイル済みランタイムのエイリアス（React → Preact）
-
-プリコンパイル済みのアイランドランタイム -- あるいは React 向けに書かれた任意の dist -- を相手にテストする Preact/compat プロジェクトは、3 つの壁に立て続けにぶつかります。どれも自分のコードを読んでいても解決できません。それぞれの原因は、vite とパッケージマネージャーが*相手側*をどう解決するかにあるからです。
-
-### 壁 1：素の `react` エイリアスが `react/jsx-runtime` を飲み込む
-
-症状：`react` をエイリアスしているのに `Failed to resolve import "react/jsx-runtime"`（または `jsx-dev-runtime`）が出る。配列形式の vite `resolve.alias` は最初にマッチしたものが勝つため、エントリは「具体的なものから先」の順に並べます。また jsx ランタイムのマッピング先は `preact/compat` ではなく Preact 自身の jsx ランタイム（`preact/jsx-runtime`、`preact/jsx-dev-runtime`）である点にも注意：
-
-```typescript
-// vitest.config.ts -- resolve.alias is TOP-LEVEL vite config, not under `test`
-export default defineConfig({
-  resolve: {
-    alias: [
-      { find: "react/jsx-runtime", replacement: "preact/jsx-runtime" },
-      { find: "react/jsx-dev-runtime", replacement: "preact/jsx-dev-runtime" },
-      { find: "react-dom", replacement: "preact/compat" },
-      // exact-match regex: immune to reordering, never swallows subpaths
-      { find: /^react$/, replacement: "preact/compat" },
-    ],
-  },
-});
-```
-
-### 壁 2：外部化された依存に対してエイリアスが黙って無視される
-
-症状：上のエイリアスは自分のソースには効くのに、プリコンパイル済みの依存だけは本物の React を読み込み続ける -- しかもエラーは出ない。3 つの中で最も厄介な壁です。vitest はデフォルトで node_modules の依存を外部化し、外部化されたモジュールは Node のネイティブリゾルバー経由で読み込まれるため、vite の `resolve.alias` を完全にバイパスします。`server.deps.inline` で当該の依存だけを vite の変換パイプラインに通してください -- このオプションは `test` の下にあります：
-
-```typescript
-export default defineConfig({
-  test: {
-    server: {
-      deps: {
-        // Inline ONLY the precompiled package (plus at most its small
-        // runtime deps). Inlining everything slows the run and masks
-        // other resolution issues.
-        inline: ["@acme/island-runtime"],
-      },
-    },
-  },
-});
-```
-
-### 壁 3：ピン留めした pnpm ストアパスは腐る
-
-症状：ホイストされているのに表に出ていない peer（たとえばランタイムが引き込む `preact-render-to-string`）へ、ハードコードした `node_modules/.pnpm/preact-render-to-string@6.5.0_preact@10.22.0/...` パスでアクセスしている -- そして `pnpm up preact` のたびにパスが壊れる。バージョンと peer のハッシュがディレクトリ名の一部だからです。代わりにストアを動的にスキャンします（pnpm 固有）：
-
-```typescript
-import { readdirSync } from "node:fs";
-import path from "node:path";
-
-// Scoped packages encode as "@scope+name@version" in .pnpm --
-// adjust the prefix accordingly.
-const findPnpmDir = (pkgName: string) => {
-  const store = path.join(process.cwd(), "node_modules", ".pnpm");
-  const hit = readdirSync(store).find((d) => d.startsWith(`${pkgName}@`));
-  if (!hit) throw new Error(`no .pnpm entry for ${pkgName}`);
-  return path.join(store, hit, "node_modules", pkgName);
-};
-
-// Resolves whatever version is currently installed:
-const rtsDir = findPnpmDir("preact-render-to-string");
-```
-
-<Tip>
-
-可能なら、足りない peer を実際の依存として宣言するほうを選んでください -- そうすれば素の `import` が動き、スキャンは不要になります。動的スキャンは、インストール済みアーティファクトをテストしていて peer がホイストされているのに表に出ておらず、依存として追加するとパッケージの本当の契約を偽ってしまう、という狭いケースのためのものです。
-
-</Tip>
-
-## 信頼できる唯一の情報源を守る
-
-ある定数が単一のソースファイルにのみ存在するのに、2 つの異なる import チェーンを通じて参照される場合――たとえば TypeScript の ESM エントリと手書きの `.mjs` bin など――、どちらかのチェーンが壊れると 2 つのコピーは静かに分岐しうります。ごく小さな「メタ」テストが両者を固定します。zfb-adapter-cloudflare では、ワーカーラッパーの文字列が `src/build.ts` から 1 回、`bin/cli.mjs` 経由の再エクスポートで 1 回 import され、たった 1 つのアサーションが両者の分岐を防ぎます：
-
-```typescript
-// cli.test.ts
-import { WORKER_WRAPPER_SOURCE as TS_WRAPPER } from "../build.js";
-// CLI helper is a sibling .mjs re-exporting the same canonical constant.
-import { WORKER_WRAPPER_SOURCE as MJS_WRAPPER } from "../../bin/cli.mjs";
-
-describe("single source of truth", () => {
-  it("the .mjs bin re-exports the same wrapper as build.ts", () => {
-    // Both ultimately import from the canonical src/worker-wrapper.mjs,
-    // so they must be byte-identical. This catches import-chain breakage.
-    expect(MJS_WRAPPER).toBe(TS_WRAPPER);
-  });
-});
-```
-
-<Tip>
-
-このパターンを一般化しましょう。「本来は 1 つであるべき」値が 2 つの消費側で共有されているとき、それは静かに分岐しうります。1 つの `toBe` がそれを捕捉します。同じ形は「この TypeScript の enum はあの JSON 設定と一致していなければならない」や「この `.d.ts` の宣言はランタイムのエクスポートと一致していなければならない」にも当てはまります。値がモジュール境界をまたいで――あるいは生成ファイルとそのソースの間で――重複しているときは常に、1 つの等価アサーションが、静かな分岐を失敗するテストへと変えてくれます。
-
-</Tip>
-
-このガードが捕捉するのは*リポジトリ内*の分岐です。**外部ツールの実際の出力スキーマ**とパーサーの間の分岐は捕捉できません -- そのケースは手書きではなくキャプチャしたアーティファクトのフィクスチャが必要です。詳細は[レポーターのパースフィクスチャを実際にキャプチャしたレポートに固定する](../ci-operations/scheduled-re-exam.mdx#1つのトラッキングissue、実行ごとに1つではなく-レポーターのパースフィクスチャを実際にキャプチャしたレポートに固定する)を参照してください。また、固定する両辺のどちらかをソースではなく`dist/`から読んでいる場合、その固定が成立するのは実行中にその成果物を他の誰も書き換えられないときだけです -- [書き手が複数いるビルド成果物は共有された可変状態](../testing-levels/level-3-build-output.mdx#書き手が複数いるビルド成果物は共有された可変状態)を参照してください。
-
-## ミラーテスト・アンチパターン
-
-上のガードが固定するのは重複した*値*でした。関数も同じように分岐しえます -- そしてその失敗モードには特徴的な形があります。テストファイルが、テスト対象の関数を import せずに**再実装してしまう**のです。ときには「import せずここで再実装する」といったコメント付きで。このようなミラーテストは、実際の実装がリグレッションしても永遠にパスし続けます。固定しているのは手書きコピーのミラーであって、プロダクションコードではないからです。
-
-実際に観測された例：
-
-- それ自体が**デッドコード**だったソースファイルのヘルパーをミラーしていたテストスイート -- プロダクションからの importer が存在せず、テストは何も固定していなかった。
-- リファクタリング後に存在しなくなったソースパスを引用し続けていたミラーコピー。
-- 兄弟スクリプト 2 つ（CI ガードとテレメトリレポーター）がそれぞれ同じ URL 抽出関数のプライベートコピーを持ち、ユニットテストされているのは片方だけ -- しかしパイプラインが動くには両者が一致していなければならない。
-
-このパターンが生まれる理由はありふれています。本物の関数がモジュールプライベートだったり、インラインスクリプト文字列の中にあったり、トップレベルに CLI の副作用を持つファイルにあったりする。import が面倒で、コピーが無害に感じられるのです。
-
-**テスト対象の関数を再実装してはいけません。** import できないなら、それこそ先に直すべきバグです。エクスポートされた純粋なモジュールへ抽出し、プロダクションコードとテストの両方からそれを import してください。
-
-```typescript
-// mytool.test.ts -- BEFORE (the anti-pattern)
-// re-implemented here for testability   <- review red flag, not a justification
-const extractIssueUrl = (line: string) =>
-  line.match(/https:\/\/github\.com\/\S+/)?.[0] ?? null;
-
-// AFTER: one canonical module, imported by production and tests alike
-import { extractIssueUrl } from "../scripts/lib/extract-issue-url.js";
-```
-
-抽出が本当に割に合わない場合 -- たとえば関数がビルド済み IIFE 文字列の中にある場合 -- は、上のガードを関数へ一般化したフォールバックを使います。埋め込まれたソースを取り出して正準モジュールと比較するビルド時のピンで、分岐を大きな音で失敗させるのです。比較はソーステキスト同士で行ってください（改行コードは正規化）。`fn.toString()` に対してピンしてはいけません -- フォーマットやトランスパイルで出力が変わってしまいます。
-
-```typescript
-// Meta-test: it guards duplicate-implementation drift, nothing more.
-// Behavioral tests still target the canonical module directly.
-const normalize = (s: string) => s.replace(/\r\n/g, "\n").trim();
-
-it("the built wrapper embeds the canonical parseRoute source", () => {
-  const built = normalize(readFileSync("dist/worker-wrapper.mjs", "utf8"));
-  const canonical = normalize(readFileSync("src/parse-route.mjs", "utf8"));
-  expect(built).toContain(canonical);
-});
-```
-
-締めくくりに 2 つの系：
-
-- **「テストしやすさのためにここで再実装した」というコメントはレビューの兆候です。** 直すべき赤信号として扱い、受け入れる正当化にしてはいけません。
-- **抽出する前に、ミラー元のソースが生きているかを確認してください。** デッドコードのミラーは何も固定していません -- テストを生きている実装へ向け直すか、削除してください。
-
-<Tip>
-
-ミラーテストは SSoT ガードの失敗ケースを裏返したものです。ガードが 2 つのコピーを固定して分岐を防ぐのに対し、ミラーテストはピンのない 2 つ目のコピーを作ってしまいます。テストファイルへ関数をコピーしそうになったら、import する（必要なら先に抽出する）かピンで固定する -- コピーを宙に浮かせたままにしてはいけません。
-
-</Tip>
-
-## ジェネレーターとホストのロックステップテスト
-
-上の「[信頼できる唯一の情報源を守る](#信頼できる唯一の情報源を守る)」は、重複した*値*を 1 つ固定するものでした。同じリスクは、プロジェクトが*生きたホスト実装*を追随しなければならないジェネレーターやスキャフォールダーを提供している場合にスケールします -- ジェネレーター側にコピーされた機能リスト、オプションセット、あるいは CLI サーフェス全体は、リリースを重ねるごとにホストの実際のエクスポートから少しずつ乖離しえます。そして、誰か他の人の手元で生成済みプロジェクトが壊れるまで、何も失敗しません。この隙間を塞ぐ 2 つのテスト形状を紹介します。これらはシェルベースのテンプレートドリフトガードのテストレベルでの補完でもあります（下記の補足を参照）。
-
-### ラウンドトリップテスト：生成 → 再パース → 比較
-
-境界の**両側**を同じテストで import します：ホストの生きた設定ロジックと、ジェネレーターの実際の CLI パーサーです（どちらの手書きスタブでもありません）。生きたホストの状態から CLI コマンドを組み立て、ユーザーのシェルが行うのと同じ方法でそのコマンドを再パースし、ラウンドトリップが信頼できる情報源の値に戻ることをアサートします：
-
-```typescript
-// tests/roundtrip.test.ts
-import { describe, it, expect } from "vitest";
-import { buildFeatureFlags } from "../../host/src/config/feature-flags.js";
-import { buildCliCommand } from "../src/generator.js";
-import { parseCliArgs } from "../src/cli-parser.js";
-
-describe("generator roundtrip", () => {
-  it("re-parsing a generated command reproduces the host's live flags", () => {
-    // Source of truth: the host's real config function, not a copied list.
-    const sourceOfTruth = buildFeatureFlags({ tier: "pro" });
-
-    const command = buildCliCommand(sourceOfTruth);
-    const reparsed = parseCliArgs(command);
-
-    expect(reparsed).toEqual(sourceOfTruth);
-  });
-});
-```
-
-<Tip>
-
-このテストはジェネレーターの*実際の*パーサーを import しています。モックではありません。アサーションを通すためにパース処理を再実装したラウンドトリップテストは、上のミラーテスト・アンチパターンが別の姿を取ったものにすぎません -- 固定しているのは手書きコピーのパーサーであって、ユーザーが実際に実行するものではないからです。
-
-</Tip>
-
-### 同期リストテスト：パッケージ境界をまたぐ列挙を固定する
-
-ラウンドトリップテストが捕捉するのは壊れた変換です。ジェネレーターが単に更新し忘れた列挙 -- 機能リスト、テンプレートレジストリ、オプションセット -- は捕捉できません。そのためには、ジェネレーターのリストがホストの生きたエクスポートと一致することを直接アサートします：
-
-```typescript
-// tests/sync-list.test.ts
-import { describe, it, expect } from "vitest";
-import { AVAILABLE_TEMPLATES } from "../../host/src/config/templates.js";
-import { GENERATOR_TEMPLATE_CHOICES } from "../src/template-choices.js";
-
-describe("generator/host template sync", () => {
-  it("the generator offers exactly the host's live template list", () => {
-    // Whole configuration surface, not a single constant -- this is the
-    // SSoT guard generalized across a package boundary.
-    const hostIds = AVAILABLE_TEMPLATES.map((t) => t.id).sort();
-    const generatorIds = GENERATOR_TEMPLATE_CHOICES.map((c) => c.id).sort();
-
-    expect(generatorIds).toEqual(hostIds);
-  });
-});
-```
-
-<Warning>
-
-テンプレートファイルのコピーを、包括的な許可リスト（ブランケットアローリスト）でドリフトチェックから除外してはいけません。許可リストが証明するのは、リストされたファイルがかつてコピーとして認識されていたことだけです -- 今日のコピーが今日のソースとまだ一致しているかどうかについては何も語りませんし、後から追加された新しいコピーはタダでその除外を引き継いでしまいます。正規化した差分チェック（パッケージ名やバージョンなど、正当に変わることが期待される値だけを取り除く）か、さらに強力には、テンプレート自身のテストスイートをインストール済みパッケージに対して実行する方法を選んでください。どちらも、コピーが実際にドリフトすれば失敗します -- 包括的な許可リストは決して失敗しません。
-
-</Warning>
+- **関数をテストの中に写さないでください。** そのようなテストは、写しが正しい限りパスします。importできない関数は切り出します。「テストのためにここで再実装」のようなコメントが目印です。元の関数がまだ使われているかも確認します。
+- **2つの入口に届く値**、たとえばTypeScriptのビルドと手書きの `.mjs` には、両方をimportして比べるテストが1つ必要です。
+- **ホストに追従するジェネレーター**には、テストが2つ必要です。1つは、ホストの実際の設定からコマンドを作り、ジェネレーターの本物のパーサーで読み戻して比べます。もう1つは、ジェネレーターの選択肢の一覧をホストの一覧と比べます。「既知のコピー」の許可リストは代わりになりません。コピーが古くなっても気づかないからです。
