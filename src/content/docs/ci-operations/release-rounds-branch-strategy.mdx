@@ -107,6 +107,8 @@ Wrap the four sync-forward commands in a `scripts/sync-develop.sh` (or a project
 - **Same-day reruns get an `-HHMM` suffix.** A second round on the same day is `release/dev-round-20260705-1430`. Never reuse a branch name -- a fresh name per round keeps the history and the PR list unambiguous, and avoids the stale-ref confusion of a recycled branch.
 - **Cadence is on demand, not calendar.** There is no weekly release train. Finish something today that you want in production today, cut a round today. The topology decouples deploy frequency from merge frequency without imposing a schedule of its own -- rounds happen exactly when a promotion is worth doing.
 
+For the audit, handoff and recovery steps, see [On-demand releases with an agent](./agentic-releases.mdx).
+
 ## Gating Heavy CI by Base Branch
 
 The branch topology is only half the payoff. The other half is a CI rule that pairs with it: **heavy lanes run only when the PR's base is `main`.** Round PRs are the near-total majority of base-`main` PRs (the rare exception is a direct hotfix straight to production), so this rule confines the expensive lanes to round boundaries and the nightly schedule below -- not to every one of the month's 200+ PRs. This is the branch-topology instance of the general cost-control principle in [CI Runner Sizing § Rule 4: Cost control comes from trigger design, not runner choice](./ci-runner-sizing.mdx#the-four-runner-sizing-rules-rule-4-cost-control-comes-from-trigger-design-not-runner-choice).

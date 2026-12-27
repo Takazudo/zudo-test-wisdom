@@ -1,0 +1,84 @@
+---
+title: On-demand releases with an agent
+description: Give any development agent the same release command. Audit the actual candidate, verify delivery and resume a partial release from evidence.
+sidebar_position: 16
+---
+
+## One command at the end of development
+
+A developer asks to ship a CLI fix immediately. Another agent has already merged a change to the default configuration. Both changes are in `develop`. The release needs to account for both, even if the agent that wrote the CLI fix has never seen the configuration PR.
+
+Use **`l-release`** as the repository's entry point. The agent finishing the work can run it as soon as a release is requested. There is no polling interval or dedicated manager. A request to merge a feature into `develop` alone grants no production access.
+
+| Skill | Called directly | Called from the release |
+| --- | --- | --- |
+| `l-release` | Start a release or locate the one already in progress | Coordinate through the repository's authorized stopping point |
+| `l-release-audit` | Report gaps without modifying files or publishing | Identify repairs, then recheck the repaired candidate |
+| `l-release-recover` | Inspect the named PR, version or run and identify the next safe step | Resume the same release within its original permissions |
+
+Keep one runbook per repository. Old names such as `l-make-release` and `l-dev-to-main` can delegate to the new entry point during migration. Preserve arguments, confirmation flags and any existing stop at PR creation. Rehearse those paths before removing the aliases. A shared name should never silently widen permission to merge or publish.
+
+## Freeze the scope before editing
+
+Follow the [release branch strategy](./release-rounds-branch-strategy.mdx). Record the production base and the exact `develop` commit. Start a temporary branch at that base and merge the recorded commit with a merge commit. Later changes on `develop` belong to the next release.
+
+1. Check for an active release or a previous merge still awaiting publication. Serialize writers per repository and destination. Two agents starting together must converge on one release record before either can publish.
+2. Compare the candidate with the last **verified delivery** for each target. A merged PR can precede a failed publication. Resolve that gap before starting another version.
+3. List everything included in the release PR. If the user authorized only the CLI fix, flag the extra configuration change before shipping. A release of the entire round covers both.
+4. Record the source commits, candidate head, intended targets, approval boundary and current step in the PR. A second agent should be able to continue using the PR and CI records alone.
+
+If the only change is to a guide, the website may need a deploy while npm has nothing to publish. Record the decision separately for each destination.
+
+## Audit what users will experience
+
+Read the diff, tests and generated outputs alongside PR descriptions and unreleased notes. For each change, identify the affected users, the documentation that describes the behavior, and a check that would fail if the description became wrong.
+
+| Change | Audit | Evidence to keep |
+| --- | --- | --- |
+| Invalid CLI flag now exits with an error | Check README, CLI reference, both locales and automation examples | Run an invalid invocation and record exit status and error output |
+| Default configuration changed | Check upgrade advice, existing installs and generated starters separately | Compare an existing fixture with a freshly generated project |
+| Article or image changed | Check locale counterparts, links and final asset references | Request the rendered page and the referenced asset |
+| CI-only refactor | Check whether shipped files or behavior changed | Explain any decision to omit a package note |
+
+The standalone audit returns missing, verified and inapplicable items with paths and reasons. During a release, fix gaps on the temporary branch. Choose the version from the combined compatibility impact, write localized notes per affected package and regenerate derived files. Rerun the audit against the final diff, including any bot commits. A translated changelog cannot establish that a usage guide is current.
+
+## Verify the result at each destination
+
+Require the relevant test steps to have executed on the current candidate. If the base or head changes, verify the resulting integration again. A changed snapshot needs a causal explanation before its baseline can move. Record the run and attempt, tested tree and accepted merge SHA.
+
+- **Package** — use the repository's [publishing pipeline](./publishing-pipeline.mdx). Check the exact version, provenance and intended distribution tag for every package, in dependency order.
+- **Website** — match the deployment to the accepted commit and run a [production smoke test](./post-deploy-smoke-tests.mdx) against the changed path. A successful request for the home page says little about an article image.
+- **Both** — track the outcomes independently. If docs deploy first, check that installation instructions refer to a version users can actually install.
+
+Merge the accepted release changes back into the current `develop` through its normal checks. Preserve work that arrived during the release. Track this synchronization separately so a conflict cannot trigger another publication.
+
+## Recover from the last verified step
+
+Suppose a three-package release times out after the second upload. The next agent opens the same PR, reads the workflow attempts and checks each exact version. Package A is verified. B is present with matching provenance but its channel still needs finalization. C has never been attempted. Finish B through the existing workflow, verify it, then continue with C. Keep the original version and source.
+
+| Observation | Next action |
+| --- | --- |
+| Transient runner failure with unchanged source | Retry the failed check within a bounded budget and record the successful attempt |
+| Source defect before merge | Repair the open release PR and obtain fresh evidence |
+| Source defect after merge | Use a corrective PR and fresh checks. Never move a tag or overwrite a published version |
+| Registry or deployment result uncertain | Wait and query again. Stop with the run URL and unresolved target if uncertainty persists |
+| Existing version has different provenance, or permission is denied | Stop and report the mismatch or missing permission |
+| Publication succeeded and only branch sync failed | Repair the sync alone |
+
+## Rehearse the migration
+
+When moving a busy project off direct commits to `main`, start `develop` at a known commit. Check default PR targets, branch rules, required checks, workflow filters, preview destinations, release dispatch refs and production credentials together. Keep production tied to the accepted release on `main` when the default branch changes.
+
+Treat branch routing as a testable part of repository configuration. Run the following cases with a fake publisher and a deployment recorder. Assert both the expected call and the absence of unexpected calls.
+
+| Event | Required checks | Allowed production writes |
+| --- | --- | --- |
+| Feature merged into `develop` | Development checks, optional isolated preview | None |
+| Release PR opened against `main` | Full release checks, including audit and artifact checks | None |
+| Bot changes the release head after checks pass | Fresh checks covering the new content | None until accepted |
+| Authorized release merged into `main` | Verify the accepted SHA and the repository's publication conditions | Only the approved targets for that SHA |
+| Synchronization back to `develop` | Regular development checks | None |
+
+A site with continuous deployment may let the agent merge as soon as the current checks pass. A package may require an additional workflow dispatch after merge. Test each policy explicitly, including an unauthorized dispatch and a repeated request for the same release.
+
+Use a dry run with publication disabled. Verify that a feature PR targets `develop` without deploying production, a release PR runs the full checks, a late commit stays out, and a second agent can recover a simulated timeout without repeating a completed write. Confirm that a PR-only run stops before merge. These checks exercise the release procedure itself.
