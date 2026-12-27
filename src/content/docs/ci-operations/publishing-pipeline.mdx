@@ -8,6 +8,8 @@ A publish is the one pipeline stage that cannot be undone. A red check, a failed
 
 This page covers it in two parts. The first is package-shape-agnostic and applies to any repo that publishes anything: gates that run only at publish time, and the toolchain gap that hides them from your local heavy lane. The second is the special case of packages that ship platform binaries, where three transport-level failure modes live between `pack` and a working install.
 
+For the audit, handoff and recovery steps, see [On-demand releases with an agent](./agentic-releases.mdx).
+
 ## Publish-Only Gates Are a Lane No Tier Runs
 
 The [execution tier model](../decision-guide/execution-tiers.mdx) covers five places a test can run: the local fast pass (T0), the PR gate (T1), a split e2e suite (T2), a scheduled re-exam (T3), and the local heavy lane (T4). A lifecycle hook that runs only on `npm publish` sits outside all five. `prepack`, `prepublishOnly`, and their siblings fire on the release path and nowhere else, so nothing exercises them between releases. They rot silently, and the rot surfaces at the moment it costs the most.
