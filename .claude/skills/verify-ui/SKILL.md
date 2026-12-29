@@ -104,9 +104,14 @@ If computed styles look correct but the user's concern might be visual (layout, 
 
 **NEVER say "looks correct" without stating what specific thing you checked and what you observed.**
 
-## Global Playwright guard — cross-session queueing (automatic)
+## Browser runs in isolated environments
 
-`verify-styles.mjs` re-execs itself under `$HOME/.claude/scripts/playwright-guard.sh`, the machine-wide slot semaphore that serializes Playwright work across concurrent Claude Code sessions (default 1 slot; same pattern as codex-guard.sh). Nothing to do per call. If it exits **75**, that is contention, not a failed verification: another session holds the Playwright slot — wait and retry (`playwright-guard.sh status` shows slot state), never bypass the guard. Full details in the sibling `headless-browser` skill's "Global Playwright guard" section.
+Run the commands above directly in a dedicated container. No machine-wide
+queue or session lock is required. Finish one run and close its browser
+before reusing its ports, profile or artifact directory. Follow the project's
+worker limits, timeouts and access rules. On a shared host, follow its
+resource policy. If admission fails or returns exit 75, stop and report the
+blocked run or wait for capacity.
 
 ## Playwright self-heals — never report "Playwright is not installed"
 
