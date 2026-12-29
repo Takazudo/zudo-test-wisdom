@@ -68,12 +68,29 @@ Do NOT proceed with a generic screenshot check when you don't know what you're l
 
 ## Step 2: Extract Computed Styles
 
-Run the verification script targeting the element in question:
+Run the verification script targeting the element in question. From a source
+checkout, set `VERIFY_UI_SCRIPT` to the absolute path of
+`.claude/skills/verify-ui/scripts/verify-styles.mjs`. Otherwise the example
+uses the installed skill. With no local log helper, screenshots go into a
+private temporary directory per run. Keep the paths from the JSON report.
+Stop if an installed helper fails or returns an invalid destination.
 
 ```bash
-LOGDIR=$(node $HOME/.claude/scripts/get-logdir.js)
-mkdir -p "$LOGDIR"
-node $HOME/.claude/skills/verify-ui/scripts/verify-styles.mjs "<URL>" "<SELECTOR>" "$LOGDIR/verify-ui" "<WIDTHS>" "<SCHEMES>"
+(
+  helper="$HOME/.claude/scripts/get-logdir.js"
+  if [[ -e "$helper" || -L "$helper" ]]; then
+    LOGDIR=$(node "$helper") || exit "$?"
+    if [[ "$LOGDIR" != /* || "$LOGDIR" == / || "$LOGDIR" == *$'\n'* ]]; then
+      echo "Expected an absolute log directory below the filesystem root" >&2
+      exit 1
+    fi
+    output="$LOGDIR/verify-ui"
+  else
+    output=$(mktemp -d "${TMPDIR:-/tmp}/verify-ui.XXXXXXXX") || exit "$?"
+  fi
+  node "${VERIFY_UI_SCRIPT:-$HOME/.claude/skills/verify-ui/scripts/verify-styles.mjs}" \
+    "<URL>" "<SELECTOR>" "$output" "<WIDTHS>" "<SCHEMES>"
+)
 ```
 
 **Detect viewport widths from the project's breakpoints:**
