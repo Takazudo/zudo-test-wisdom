@@ -22,31 +22,9 @@
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import os from 'os';
-import { execFileSync, spawnSync } from 'child_process';
-
-// Machine-wide Playwright guard: browser launches from concurrent Claude Code
-// sessions must queue, not stampede (scripts/playwright-guard.sh — same slot
-// semaphore as codex-guard.sh). Re-exec self under the guard so callers can't
-// forget it; PW_GUARD_HELD=1 marks an already-guarded context (set by the
-// guard on every path, fail-open included) so this never recurses and nested
-// guarded calls don't self-deadlock on the 1-slot default. This must run
-// before loadChromium() below — the guard should gate the install/launch work
-// too. On spawn failure (no bash?) fall through and run unguarded.
-if (process.env.PW_GUARD_HELD !== '1') {
-  const pwGuard = path.join(os.homedir(), '.claude', 'scripts', 'playwright-guard.sh');
-  if (fs.existsSync(pwGuard)) {
-    const reexec = spawnSync(
-      'bash',
-      [pwGuard, '--', process.execPath, ...process.argv.slice(1)],
-      { stdio: 'inherit' }
-    );
-    if (!reexec.error) {
-      process.exit(reexec.status === null ? 1 : reexec.status);
-    }
-  }
-}
+import { execFileSync } from 'child_process';
 
 // Playwright is imported DYNAMICALLY, not with a static top-level import: this
 // skill runs standalone (symlinked into ~/.claude/skills/ without its repo), so
@@ -69,11 +47,22 @@ async function loadChromium() {
   }
 }
 const chromium = await loadChromium();
-// Dynamic import to handle symlinked skill directories — relative paths
-// resolve against the symlink target, not $HOME/.claude/
-const { getLogDir } = await import(
-  new URL(`file://${path.join(os.homedir(), '.claude', 'scripts', 'get-logdir.js')}`).href
-);
+
+async function screenshotDirectory() {
+  const helper = path.join(os.homedir(), '.claude', 'scripts', 'get-logdir.js');
+  // Standalone installations have no personal log helper. Keep their
+  // evidence private and unique, and propagate errors from an installed helper.
+  try {
+    await fs.promises.lstat(helper);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return fs.promises.mkdtemp(path.join(os.tmpdir(), 'headless-screenshots-'));
+  }
+  const { getLogDir } = await import(pathToFileURL(helper).href);
+  const dir = path.join(getLogDir(), 'headless-screenshots');
+  await fs.promises.mkdir(dir, { recursive: true });
+  return dir;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -363,12 +352,7 @@ async function checkUrl(url, config) {
         type: 'png',
       });
 
-      // Save to temp file in current working directory
-      const tempDir = path.join(getLogDir(), 'headless-screenshots');
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-      }
-
+      const tempDir = await screenshotDirectory();
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const filename = `screenshot-${timestamp}.png`;
       const filepath = path.join(tempDir, filename);

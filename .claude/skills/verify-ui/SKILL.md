@@ -68,12 +68,45 @@ Do NOT proceed with a generic screenshot check when you don't know what you're l
 
 ## Step 2: Extract Computed Styles
 
-Run the verification script targeting the element in question:
+Run the verification script targeting the element in question. From a source
+checkout, set `VERIFY_UI_SCRIPT` to the absolute path of
+`.claude/skills/verify-ui/scripts/verify-styles.mjs`. Otherwise the example
+uses the installed skill. With no local log helper, screenshots go into a
+private temporary directory per run. Keep the paths from the JSON report.
+Stop if an installed helper fails or returns an invalid destination. Resolve
+existing directories physically before using them. A new log directory may
+be the last component of an existing path. Never write through a symlink
+at the final `verify-ui` destination.
 
 ```bash
-LOGDIR=$(node $HOME/.claude/scripts/get-logdir.js)
-mkdir -p "$LOGDIR"
-node $HOME/.claude/skills/verify-ui/scripts/verify-styles.mjs "<URL>" "<SELECTOR>" "$LOGDIR/verify-ui" "<WIDTHS>" "<SCHEMES>"
+(
+  helper="$HOME/.claude/scripts/get-logdir.js"
+  if [[ -e "$helper" || -L "$helper" ]]; then
+    LOGDIR=$(node "$helper") || exit "$?"
+    if [[ "$LOGDIR" != /* || "$LOGDIR" == *$'\n'* || "$LOGDIR" == *$'\r'* ]]; then
+      echo "Expected one absolute log directory" >&2
+      exit 1
+    fi
+    if [[ -d "$LOGDIR" ]]; then
+      LOGDIR=$(cd -P -- "$LOGDIR" && pwd -P) || exit 1
+    else
+      leaf=${LOGDIR##*/}
+      [[ -n "$leaf" && "$leaf" != . && "$leaf" != .. ]] || exit 1
+      [[ ! -e "$LOGDIR" && ! -L "$LOGDIR" ]] || exit 1
+      parent=$(cd -P -- "${LOGDIR%/*}/" && pwd -P) || exit 1
+      LOGDIR="${parent%/}/$leaf"
+    fi
+    if [[ "$LOGDIR" -ef / || -L "$LOGDIR/verify-ui" ]]; then
+      echo "Refusing filesystem root or linked screenshot destination" >&2
+      exit 1
+    fi
+    output="$LOGDIR/verify-ui"
+  else
+    output=$(mktemp -d "${TMPDIR:-/tmp}/verify-ui.XXXXXXXX") || exit "$?"
+  fi
+  node "${VERIFY_UI_SCRIPT:-$HOME/.claude/skills/verify-ui/scripts/verify-styles.mjs}" \
+    "<URL>" "<SELECTOR>" "$output" "<WIDTHS>" "<SCHEMES>"
+)
 ```
 
 **Detect viewport widths from the project's breakpoints:**
@@ -104,9 +137,14 @@ If computed styles look correct but the user's concern might be visual (layout, 
 
 **NEVER say "looks correct" without stating what specific thing you checked and what you observed.**
 
-## Global Playwright guard — cross-session queueing (automatic)
+## Browser runs in isolated environments
 
-`verify-styles.mjs` re-execs itself under `$HOME/.claude/scripts/playwright-guard.sh`, the machine-wide slot semaphore that serializes Playwright work across concurrent Claude Code sessions (default 1 slot; same pattern as codex-guard.sh). Nothing to do per call. If it exits **75**, that is contention, not a failed verification: another session holds the Playwright slot — wait and retry (`playwright-guard.sh status` shows slot state), never bypass the guard. Full details in the sibling `headless-browser` skill's "Global Playwright guard" section.
+Run the commands above directly in a dedicated container. No machine-wide
+queue or session lock is required. Finish one run and close its browser
+before reusing its ports, profile or artifact directory. Follow the project's
+worker limits, timeouts and access rules. On a shared host, follow its
+resource policy. If admission fails or returns exit 75, stop and report the
+blocked run or wait for capacity.
 
 ## Playwright self-heals — never report "Playwright is not installed"
 
