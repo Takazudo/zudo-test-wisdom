@@ -73,15 +73,31 @@ checkout, set `VERIFY_UI_SCRIPT` to the absolute path of
 `.claude/skills/verify-ui/scripts/verify-styles.mjs`. Otherwise the example
 uses the installed skill. With no local log helper, screenshots go into a
 private temporary directory per run. Keep the paths from the JSON report.
-Stop if an installed helper fails or returns an invalid destination.
+Stop if an installed helper fails or returns an invalid destination. Resolve
+existing directories physically before using them. A new log directory may
+be the last component of an existing path. Never write through a symlink
+at the final `verify-ui` destination.
 
 ```bash
 (
   helper="$HOME/.claude/scripts/get-logdir.js"
   if [[ -e "$helper" || -L "$helper" ]]; then
     LOGDIR=$(node "$helper") || exit "$?"
-    if [[ "$LOGDIR" != /* || "$LOGDIR" == / || "$LOGDIR" == *$'\n'* ]]; then
-      echo "Expected an absolute log directory below the filesystem root" >&2
+    if [[ "$LOGDIR" != /* || "$LOGDIR" == *$'\n'* || "$LOGDIR" == *$'\r'* ]]; then
+      echo "Expected one absolute log directory" >&2
+      exit 1
+    fi
+    if [[ -d "$LOGDIR" ]]; then
+      LOGDIR=$(cd -P -- "$LOGDIR" && pwd -P) || exit 1
+    else
+      leaf=${LOGDIR##*/}
+      [[ -n "$leaf" && "$leaf" != . && "$leaf" != .. ]] || exit 1
+      [[ ! -e "$LOGDIR" && ! -L "$LOGDIR" ]] || exit 1
+      parent=$(cd -P -- "${LOGDIR%/*}/" && pwd -P) || exit 1
+      LOGDIR="${parent%/}/$leaf"
+    fi
+    if [[ "$LOGDIR" -ef / || -L "$LOGDIR/verify-ui" ]]; then
+      echo "Refusing filesystem root or linked screenshot destination" >&2
       exit 1
     fi
     output="$LOGDIR/verify-ui"
