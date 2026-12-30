@@ -8,11 +8,21 @@ sidebar_position: 6
 
 信頼できる実行環境、対応OS、メモリの条件を満たす最小構成から始めます。同じ `ubuntu-latest` でも、Issueにラベルを付ける短いスクリプトとブラウザテストでは必要な性能が違います。
 
-2026-12-21に[GitHubの課金体系](https://docs.github.com/en/billing/concepts/product-billing/github-actions)と[Blacksmithの料金表](https://www.blacksmith.sh/pricing)で確認した、無料枠適用前のLinux x64の単価です。
+非公開リポジトリでLinux x64を使う場合の無料枠適用前の単価です。2026-12-21に[GitHubの料金表](https://docs.github.com/en/billing/reference/actions-runner-pricing)、[GitHubのランナー仕様](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)、[Blacksmithの料金表](https://www.blacksmith.sh/pricing)で確認しました。
 
-- **公開リポジトリ**では標準のGitHubホスト型ランナーが無料です。Blacksmithに移すと、組織の無料枠を使い切ったあとに料金が発生します。PRの待ち時間を実測し、短縮にいくら払えるか判断します。GitHubの大型ランナーも有料です。
-- **非公開リポジトリ**では双方のプランの残り枠を確認します。GitHubは2コアが毎分 $0.006、ツールを絞った非特権コンテナで動く1コアの [`ubuntu-slim`](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) が毎分 $0.002 です。Blacksmithの2 vCPUは毎分 $0.004 なので、課金時間が同じならslimから移すと料金は2倍です。インストールだけ速くなっても課金分数が変わらない場合があります。
-- **Blacksmithの無料枠**は[ランナー概要](https://docs.blacksmith.sh/blacksmith-runners/overview)によると、組織ごとに毎月x64 2 vCPU換算で3,000分です。Linux x64の4 vCPUで10分走れば20分を消費します。並列ジョブと再試行をすべて数え、残り枠と各社の端数処理を反映します。たとえば課金時間が4 vCPUで5分、2 vCPUで10分なら消費量は同じです。
+| ランナー | 米ドル/分 | 使いどころ |
+|---|---|---|
+| GitHub `ubuntu-slim`（1コア） | `$0.002` | 最小限のツールを備えた非特権コンテナで、変更ファイルの検出、結果の集計、ラベルの更新を行う場合。 |
+| Blacksmith オンデマンド（2 vCPU） | `$0.004` | 重いビルドやテストで、処理速度、キャッシュ、利用できるツールの効果を実測で確認できた場合。 |
+| GitHub `ubuntu-latest`（2コア） | `$0.006` | GitHub標準のVMイメージやプリインストール済みのツールとの互換性が必要な場合。 |
+
+GitHubは `ubuntu-slim` などの1コアランナーに[ジョブの実行時間の上限を15分](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#usage-limits)と定めており、上限に達するとジョブを強制終了して失敗扱いにします。
+
+**課金時間が同じなら料金の比は1:2:3です。** GitHubもBlacksmithも実行したジョブごとに1分単位で切り上げ、最低1分が課金対象になります。たとえばslimで変更検出を10秒ずつ3ジョブに分けると、無料枠適用前で `$0.006` です。30秒の1ジョブなら `$0.002` です。合計実行時間はどちらも30秒です。プロバイダーごとに[短いジョブの課金方法](https://www.blacksmith.sh/blog/runner-pricing-models-for-bursty-ci)を調べ、経過時間と課金対象の使用量を分けて確認します。
+
+公開リポジトリでは標準のGitHubホスト型ランナーが無料なので、移行すると費用が増える場合があります。GitHubのプランに含まれる利用枠と[Blacksmithの月間無料枠](https://docs.blacksmith.sh/blacksmith-runners/overview)は別々です。Blacksmithは組織ごとに毎月x64 2 vCPU換算で3,000分まで無料です。Linux x64の4 vCPUでは1分あたり2分を消費します。実際の請求額を見積もるときは再試行、割引、各社の残り枠を反映します。
+
+Blacksmithのオンデマンドの **ARM** は2 vCPUで毎分 `$0.0025` です。バイナリ、コンテナイメージ、テスト対象がarm64に対応しているか確認します。[Flexスケジューリング](https://docs.blacksmith.sh/blacksmith-runners/flex-scheduling)は40%引きで、2 vCPUではx64が毎分 `$0.0024`、ARMが毎分 `$0.0015` です。開始まで最大24時間待つため、後続作業を止めないバッチ処理に限定し、PRの必須チェックにはオンデマンドを使います。
 
 ## ランナー移行の確認手順
 
