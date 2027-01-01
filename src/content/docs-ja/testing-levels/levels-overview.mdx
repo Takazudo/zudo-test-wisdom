@@ -11,7 +11,7 @@ sidebar_position: 1
 | 1 | ユニット／ロジック | 純粋関数、データ変換、状態ロジック | DOM、CSS、レンダリング |
 | 2 | DOMコンポーネント（jsdom、happy-dom、render-to-string） | コンポーネントの出力、擬似イベント | CSS、レイアウト、本物のフォーカス・スクロール・ナビゲーション・ハイドレーション |
 | 3 | [ビルド出力](./level-3-build-output.mdx) | ビルドが書き出したファイル、生成されたコード | ブラウザー内で起きることすべて |
-| 4 | 実ブラウザーでのE2E（Playwright、`/headless-browser`） | ユーザーフロー、ナビゲーション、ハイドレーション | スペックがDOMの状態しかアサートしない場合の見た目 |
+| 4 | 実ブラウザーでの[コンポーネントのStory](../tool-patterns/playwright-patterns.mdx)またはE2E | フォーカス、ユーザーフロー、ナビゲーション、ハイドレーション | スペックがDOMの状態しかアサートしない場合の見た目 |
 | 5 | [算出スタイルとスクリーンショット](./level-5-visual-verification.mdx)（`/verify-ui`、`toHaveCSS`、`toHaveScreenshot`） | CSS、レイアウト、可視性 | `<canvas>` の中身、アニメーション途中の状態 |
 | 6 | [AIによる判定](./level-6-ai-based-verification.mdx)（`/verify-ui-ai`） | レベル4と5では届かないサーフェス | 決定論的ではなく、CIゲートには使えない |
 

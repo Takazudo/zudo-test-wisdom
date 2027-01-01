@@ -11,7 +11,7 @@ sidebar_position: 1
 | 1 | Unit / logic | Pure functions, data transforms, state logic | DOM, CSS, rendering |
 | 2 | DOM component (jsdom, happy-dom, render-to-string) | Component output, simulated events | CSS, layout, real focus, scroll, navigation, hydration |
 | 3 | [Build output](./level-3-build-output.mdx) | Files the build wrote, emitted code | Anything that happens in a browser |
-| 4 | E2E in a real browser (Playwright, `/headless-browser`) | User flows, navigation, hydration | How it looks, when the spec only asserts DOM state |
+| 4 | Real browser ([component Story](../tool-patterns/playwright-patterns.mdx) or E2E) | Focus, user flows, navigation, hydration | How it looks, when the spec only asserts DOM state |
 | 5 | [Computed styles and screenshots](./level-5-visual-verification.mdx) (`/verify-ui`, `toHaveCSS`, `toHaveScreenshot`) | CSS, layout, visibility | Content of a `<canvas>`, mid-animation states |
 | 6 | [AI judgment](./level-6-ai-based-verification.mdx) (`/verify-ui-ai`) | Surfaces that 4 and 5 cannot reach | Not deterministic, never a CI gate |
 

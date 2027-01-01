@@ -1,12 +1,31 @@
 ---
 title: Playwright Patterns
-description: Runs that execute no test, failure evidence that survives the job, app starts that cost the most, browser events raced in Node, and server setups for large suites.
+description: Choosing a Story or full app, checking test discovery, preserving first-failure traces and reducing setup costs.
 sidebar_position: 2
 ---
 
+## Use a Story for the Part That Needs a Browser
+
+Opening a card, moving through its menu with arrow keys and moving the card to another column test different contracts. A real browser can check focus in a component preview without creating a board.
+
+| Check | Fixture | What would make the check fail |
+|-------|---------|--------------------------------|
+| Disabled action and submenu focus | A menu Story with a disabled row and a submenu | Focus lands on the disabled row or ArrowLeft fails to return to the parent item |
+| Action dispatch | The same Story with a visible record of calls | The wrong item fires or one activation produces two calls |
+| Move and persist | The application with two columns and a real card | The wrong card moves or reloading loses the move |
+
+When adding interactive UI, commit a reproducible Story and a named case together. Prefer the production component, providers, styles and event handlers. Give a stateful Story an observable result. A screenshot, a static replica or an entry in a catalog does not establish that the interaction runs.
+
+1. **Identify the target.** Map a stable case ID to the catalog slug and variant export. Resolve the current preview URL through the host. Scope locators to that variant's frame and the document that owns any portal. Wait for the current render and an actionable control. Another frame's ready message or the first visible button can select the wrong target.
+2. **Prove isolation.** Change a control and check the expected state, then reset and verify the initial state. Run alongside a sibling variant and check that it stayed untouched. Run once alone and again in the suite.
+3. **Check discovery and results separately.** Compare the registered IDs with the runner's list for each selected project. Fail on missing, duplicate or unexpected IDs. Match results to the build actually served and the case list. A partial run leaves other cases unrun. Distinguish passed, failed, flaky, skipped, unrun, stale and invalid results. Publish only safe metadata in a catalog.
+4. **Retire duplicate setup only after a counterexample.** Break focus return locally. Both the original and replacement checks must catch it. Restore the code and compare setup time, wall time and first-attempt failures with the same browser, workers and inputs. Keep an application journey for routing, hydration, authentication, persistence or cross-tab effects.
+
+A gallery such as zudo-sg can supply the fixture to [Playwright](https://playwright.dev/docs/test-components). A host with an existing [Vitest browser project](./vitest-patterns.mdx) can use the same boundary. Use one lasting check for each claim. A browser test of focus is Level 4. A computed geometry or pixel comparison is Level 5.
+
 ## Runs That Execute No Test
 
-A green run proves that the tests that ran have passed. It does not prove that any ran. Three ways this happens:
+Check which cases actually ran, even when the job is green. Look for these three mistakes.
 
 - **A tag in the wrong filter.** `testMatch` looks at the file path, `grep` at the title and the tags. A project with `testMatch: /@interactive/` collects nothing, and the tagged test runs in the other project.
 - **A file that matches no project.** When projects are split by file name (`fixtureA*.spec.ts`, `fixtureB*.spec.ts`), a spec with another name is dropped without a message. A guard has to list all spec files recursively and fail on a name that no project takes.
@@ -32,24 +51,45 @@ A trace on the runner's disk is deleted with the runner. One gate recorded trace
 3. **An empty upload passes.** `if-no-files-found` is `warn` by default. Set `error`.
 4. **A second run deletes the evidence of the first.** Playwright empties `outputDir` when a run starts and replaces the folder of the HTML report when it ends. A quarantine lane in the same job is enough. Give each run its own folders. A unique file name inside `outputDir` does not help, and neither does `preserveOutput`.
 
+### Keep the first failure when a retry passes
+
+With one retry, make a disposable case fail on attempt 0 and pass on attempt 1. Inspect the attachments on **each attempt**. In Playwright 1.66.1, [trace mode](https://playwright.dev/docs/api/class-testoptions#test-options-trace) determined which attempt survived.
+
+| Mode | Failed first attempt | Successful retry |
+|------|----------------------|------------------|
+| `on-first-retry` | No trace | Trace |
+| `retain-on-first-failure` | Trace | No trace |
+
+Recording the first attempt has a cost even when it passes. Start with the affected project or case. Check support in the installed version. Keep a working `retain-on-failure` policy if it already captures the evidence you need.
+
+Even a recorded trace can disappear at upload time. A [retry that passes](https://playwright.dev/docs/test-retries) can leave the job green. For each shard, run the HTML and JSON reporters together and keep the JSON outside both the HTML directory and `outputDir`. In the example below, use fresh directories for each suite. Repeat with different paths for a quarantine run. If a custom reporter already records case IDs or enforces coverage, add HTML and JSON to that configuration and omit the CLI reporter override.
+
 ```yaml
-- run: npx playwright test --grep-invert @flaky
+- name: Run browser cases
+  run: npx playwright test --reporter=list,html,json
   env:
+    PLAYWRIGHT_HTML_OPEN: never
     PLAYWRIGHT_HTML_OUTPUT_DIR: report-main
-- run: npx playwright test --grep @flaky
+    PLAYWRIGHT_JSON_OUTPUT_NAME: summary-main.json
+- name: Check retry count
+  id: retries
   if: ${{ !cancelled() }}
-  env:
-    PLAYWRIGHT_HTML_OUTPUT_DIR: report-flaky
+  shell: bash
+  run: |
+    count=$(jq -er '.stats.flaky | numbers' summary-main.json)
+    echo "flaky=$count" >> "$GITHUB_OUTPUT"
 - uses: actions/upload-artifact@v7
-  if: failure() || cancelled()
+  if: failure() || cancelled() || steps.retries.outputs.flaky != '0'
   with:
-    name: e2e-${{ strategy.job-index }}-${{ github.run_attempt }}
+    name: e2e-main-${{ strategy.job-index }}-${{ github.run_attempt }}
     path: |
       report-main/
-      report-flaky/
+      summary-main.json
     if-no-files-found: error
     retention-days: 2
 ```
+
+Download the artifact from the controlled run and open the **failed** attempt. Record project, file, full title, build, shard and retry index in the [flake investigation](../test-integrity/deflaking-recipe.mdx). A missing report leaves the run unverified. Keep the test exit status, restrict access to traces and keep raw evidence out of public catalogs.
 
 Upload the HTML report and not the raw `outputDir`. The report holds a copy of the traces and screenshots. The raw folders of one suite came to between 100 and 615 MB for each failed shard. The report is written at the end of the run, so a job that is killed leaves none, and only its log remains.
 
